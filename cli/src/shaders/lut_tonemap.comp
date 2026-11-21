@@ -30,6 +30,7 @@ void main() {
     vec2 uv = (vec2(coord) + 0.5) / vec2(size);
     vec4 linear = texture(srcLinear, uv);
     vec3 lutCoord = lutCoordFromSceneLinear(linear.rgb);
-    vec3 displayReady = texture(tonemapLut, lutCoord).rgb;
+    vec3 lutSize = vec3(textureSize(tonemapLut, 0));
+    vec3 displayReady = texture(tonemapLut, (lutCoord * (lutSize - 1.0) + 0.5) / lutSize).rgb;
     imageStore(dstDisplay, coord, vec4(displayReady, linear.a));
 }

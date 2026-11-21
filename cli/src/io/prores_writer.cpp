@@ -183,7 +183,8 @@ struct YuvPixel {
     int v = 512;
 };
 
-YuvPixel rgbaHalfToYuv(const std::uint8_t* pixel, PixelEncoding pixelEncoding, bool isHdr) noexcept
+YuvPixel rgbaHalfToYuv(const std::uint8_t* pixel, PixelEncoding pixelEncoding, bool isHdr,
+                       bool useBt2020Matrix) noexcept
 {
     // ProRes stores non-linear Y'CbCr. Scene-linear LDR output needs an
     // sRGB/709-like OETF here; LUT/FG output is already display-ready and must
@@ -196,8 +197,8 @@ YuvPixel rgbaHalfToYuv(const std::uint8_t* pixel, PixelEncoding pixelEncoding, b
     const float rp = encode(halfToFloat(readLe16(pixel + 0)));
     const float gp = encode(halfToFloat(readLe16(pixel + 2)));
     const float bp = encode(halfToFloat(readLe16(pixel + 4)));
-    const float kr = isHdr ? 0.2627f : 0.2126f;
-    const float kb = isHdr ? 0.0593f : 0.0722f;
+    const float kr = useBt2020Matrix ? 0.2627f : 0.2126f;
+    const float kb = useBt2020Matrix ? 0.0593f : 0.0722f;
     const float kg = 1.0f - kr - kb;
     const float yp = kr * rp + kg * gp + kb * bp;
     const float cb = (bp - yp) / (2.0f * (1.0f - kb));
@@ -210,6 +211,14 @@ YuvPixel rgbaHalfToYuv(const std::uint8_t* pixel, PixelEncoding pixelEncoding, b
 }
 
 } // namespace
+
+VideoDisplayEncoding inferVideoDisplayEncoding(std::string_view displayDevice, bool usingDisplayLut)
+{
+    if (usingDisplayLut && displayDevice == "Rec.2020") return VideoDisplayEncoding::Rec2020;
+    if (usingDisplayLut && displayDevice == "Display P3") return VideoDisplayEncoding::DisplayP3;
+    if (usingDisplayLut && displayDevice == "Rec.2100-HLG") return VideoDisplayEncoding::Hlg;
+    return VideoDisplayEncoding::Rec709;
+}
 
 float inferHdrMasteringNits(std::string_view viewTransform)
 {
@@ -265,6 +274,7 @@ struct ProResWriter::Impl {
     int64_t nextPts = 0;
     bool closed = false;
     bool isHdr = false;
+    bool useBt2020Matrix = false;
     float hdrMasteringNits = 1000.0f;
     PixelEncoding pixelEncoding = PixelEncoding::SceneLinear;
     int encoderThreadCount = 1;
@@ -298,7 +308,8 @@ ProResWriter::ProResWriter(const std::filesystem::path& outputPath,
                            int queueLowWatermark,
                            int encoderThreadCount,
                            VideoCodec videoCodec,
-                           H265EncoderOptions h265Options)
+                           H265EncoderOptions h265Options,
+                           VideoDisplayEncoding displayEncoding)
 {
     if (width == 0 || height == 0 || fps <= 0) {
         throw std::runtime_error("ProResWriter: invalid dimensions or fps");
@@ -307,6 +318,7 @@ ProResWriter::ProResWriter(const std::filesystem::path& outputPath,
     m_impl->width = width;
     m_impl->height = height;
     m_impl->isHdr = isHdr;
+    m_impl->useBt2020Matrix = isHdr || displayEncoding == VideoDisplayEncoding::Rec2020;
     m_impl->hdrMasteringNits = std::clamp(hdrMasteringNits, 100.0f, 10000.0f);
     m_impl->pixelEncoding = pixelEncoding;
     m_impl->encoderThreadCount = resolveEncoderThreadCount(encoderThreadCount);
@@ -364,9 +376,13 @@ ProResWriter::ProResWriter(const std::filesystem::path& outputPath,
     }
     m_impl->codec->thread_count = m_impl->encoderThreadCount;
     m_impl->codec->thread_type = FF_THREAD_SLICE;
-    m_impl->codec->color_primaries = isHdr ? AVCOL_PRI_BT2020 : AVCOL_PRI_BT709;
-    m_impl->codec->color_trc = isHdr ? AVCOL_TRC_SMPTE2084 : AVCOL_TRC_BT709;
-    m_impl->codec->colorspace = isHdr ? AVCOL_SPC_BT2020_NCL : AVCOL_SPC_BT709;
+    const bool displayP3 = !isHdr && displayEncoding == VideoDisplayEncoding::DisplayP3;
+    const bool hlg = isHdr && displayEncoding == VideoDisplayEncoding::Hlg;
+    m_impl->codec->color_primaries = m_impl->useBt2020Matrix ? AVCOL_PRI_BT2020
+        : displayP3 ? AVCOL_PRI_SMPTE432 : AVCOL_PRI_BT709;
+    m_impl->codec->color_trc = hlg ? AVCOL_TRC_ARIB_STD_B67 : isHdr ? AVCOL_TRC_SMPTE2084
+        : displayP3 ? AVCOL_TRC_IEC61966_2_1 : AVCOL_TRC_BT709;
+    m_impl->codec->colorspace = m_impl->useBt2020Matrix ? AVCOL_SPC_BT2020_NCL : AVCOL_SPC_BT709;
     m_impl->codec->color_range = AVCOL_RANGE_MPEG;
     if (m_impl->format->oformat->flags & AVFMT_GLOBALHEADER) {
         m_impl->codec->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
@@ -388,9 +404,10 @@ ProResWriter::ProResWriter(const std::filesystem::path& outputPath,
             av_opt_set_int(m_impl->codec->priv_data, "temporal-aq", m_impl->h265Options.temporalAq ? 1 : 0, 0);
         }
         if (isHdr && codecName == "libx265") {
-            av_opt_set(m_impl->codec->priv_data, "x265-params",
-                       "repeat-headers=1:hdr-opt=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc",
-                       0);
+            const char* params = hlg
+                ? "repeat-headers=1:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc"
+                : "repeat-headers=1:hdr-opt=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc";
+            av_opt_set(m_impl->codec->priv_data, "x265-params", params, 0);
         }
     }
 
@@ -402,7 +419,7 @@ ProResWriter::ProResWriter(const std::filesystem::path& outputPath,
     if (err < 0) {
         throw std::runtime_error("ProResWriter: cannot copy codec parameters: " + fferr(err));
     }
-    if (isHdr) {
+    if (isHdr && !hlg) {
         addHdr10SideData(m_impl->stream, m_impl->hdrMasteringNits);
     }
     // High-res track timescale (the MOV/ProRes convention, 1/15360 s ticks):
@@ -425,18 +442,11 @@ ProResWriter::ProResWriter(const std::filesystem::path& outputPath,
         }
     }
     AVDictionary* muxOptions = nullptr;
-    if (isHdr) {
-        av_dict_set(&muxOptions, "movflags", "+write_colr", 0);
-    }
     // Fragmented MOV/MP4: minimal moov up front, one moof fragment per keyframe.
     // Everything written so far stays playable even if the process dies before
     // the trailer — a stop or crash no longer destroys the whole take.
     {
-        std::string flags = "+frag_keyframe+empty_moov+default_base_moof";
-        const char* existing = av_dict_get(muxOptions, "movflags", nullptr, 0)
-                                   ? av_dict_get(muxOptions, "movflags", nullptr, 0)->value
-                                   : "";
-        av_dict_set(&muxOptions, "movflags", (std::string(existing) + flags).c_str(), 0);
+        av_dict_set(&muxOptions, "movflags", "+write_colr+frag_keyframe+empty_moov+default_base_moof", 0);
     }
     err = avformat_write_header(m_impl->format, &muxOptions);
     av_dict_free(&muxOptions);
@@ -700,10 +710,10 @@ void ProResWriter::writeFrameImpl(const std::vector<std::uint8_t>& rgba16f)
                 const auto* p10 = rgba16f.data() + (static_cast<std::size_t>(y0) * m_impl->width + x1) * 8u;
                 const auto* p01 = rgba16f.data() + (static_cast<std::size_t>(y1) * m_impl->width + x0) * 8u;
                 const auto* p11 = rgba16f.data() + (static_cast<std::size_t>(y1) * m_impl->width + x1) * 8u;
-                const YuvPixel a = rgbaHalfToYuv(p00, m_impl->pixelEncoding, m_impl->isHdr);
-                const YuvPixel b = rgbaHalfToYuv(p10, m_impl->pixelEncoding, m_impl->isHdr);
-                const YuvPixel c = rgbaHalfToYuv(p01, m_impl->pixelEncoding, m_impl->isHdr);
-                const YuvPixel d = rgbaHalfToYuv(p11, m_impl->pixelEncoding, m_impl->isHdr);
+                const YuvPixel a = rgbaHalfToYuv(p00, m_impl->pixelEncoding, m_impl->isHdr, m_impl->useBt2020Matrix);
+                const YuvPixel b = rgbaHalfToYuv(p10, m_impl->pixelEncoding, m_impl->isHdr, m_impl->useBt2020Matrix);
+                const YuvPixel c = rgbaHalfToYuv(p01, m_impl->pixelEncoding, m_impl->isHdr, m_impl->useBt2020Matrix);
+                const YuvPixel d = rgbaHalfToYuv(p11, m_impl->pixelEncoding, m_impl->isHdr, m_impl->useBt2020Matrix);
                 yPlane[y0 * yStride + x0] = p010Sample(a.y);
                 if (x1 != x0) {
                     yPlane[y0 * yStride + x1] = p010Sample(b.y);
@@ -729,8 +739,8 @@ void ProResWriter::writeFrameImpl(const std::vector<std::uint8_t>& rgba16f)
                 const std::uint8_t* p1 = (x + 1 < m_impl->width)
                     ? p0 + 8u
                     : p0;
-                const YuvPixel a = rgbaHalfToYuv(p0, m_impl->pixelEncoding, m_impl->isHdr);
-                const YuvPixel b = rgbaHalfToYuv(p1, m_impl->pixelEncoding, m_impl->isHdr);
+                const YuvPixel a = rgbaHalfToYuv(p0, m_impl->pixelEncoding, m_impl->isHdr, m_impl->useBt2020Matrix);
+                const YuvPixel b = rgbaHalfToYuv(p1, m_impl->pixelEncoding, m_impl->isHdr, m_impl->useBt2020Matrix);
                 yPlane[y * yStride + x] = static_cast<std::uint16_t>(a.y);
                 if (x + 1 < m_impl->width) {
                     yPlane[y * yStride + x + 1] = static_cast<std::uint16_t>(b.y);
@@ -923,9 +933,10 @@ ProResProgressWriter::ProResProgressWriter(const std::filesystem::path& outputPa
                                            int totalFrames,
                                            std::function<void(int current, int total)> progressCallback,
                                            VideoCodec codec,
-                                           H265EncoderOptions h265Options)
+                                           H265EncoderOptions h265Options,
+                                           VideoDisplayEncoding displayEncoding)
     : m_writer(outputPath, width, height, fps, isHdr, pixelEncoding, hdrMasteringNits,
-               queueHighWatermark, queueLowWatermark, encoderThreadCount, codec, std::move(h265Options)),
+               queueHighWatermark, queueLowWatermark, encoderThreadCount, codec, std::move(h265Options), displayEncoding),
       m_total(totalFrames),
       m_progressCallback(std::move(progressCallback))
 {

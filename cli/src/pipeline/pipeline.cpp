@@ -530,6 +530,7 @@ void Pipeline::run(const PipelineConfig& config) {
         const bool useProRes = (config.outputFormat == OutputFormat::ProRes422HQ ||
                                 config.outputFormat == OutputFormat::H265Mp4);
         if (useProRes) {
+            const auto displayEncoding = inferVideoDisplayEncoding(dlssCfg.display_device, lutTonemap != nullptr);
             const auto outPath = pathFromUtf8(config.outputDir) / pathFromUtf8(config.filenameTemplate);
             proresWriter = std::make_unique<ProResProgressWriter>(
                 outPath, oW, oH,
@@ -544,8 +545,8 @@ void Pipeline::run(const PipelineConfig& config) {
                 },
                 config.outputFormat == OutputFormat::H265Mp4
                     ? VideoCodec::H265Hevc : VideoCodec::ProRes422HQ,
-                config.h265Options);
-            proresConvert = std::make_unique<ProresConvertPass>(m_ctx);
+                config.h265Options, displayEncoding);
+            proresConvert = std::make_unique<ProresConvertPass>(m_ctx, displayEncoding);
         }
 
         // ── Per-frame texture descriptors ──────────────────────────────────────

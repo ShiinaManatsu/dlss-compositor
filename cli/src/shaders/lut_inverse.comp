@@ -20,6 +20,7 @@ void main() {
     vec2 uv = (vec2(coord) + 0.5) / vec2(size);
     vec4 display = texture(srcDisplay, uv);
     vec3 lutCoord = clamp((display.rgb - pc.domainMin.rgb) * pc.domainScale.rgb, vec3(0.0), vec3(1.0));
-    vec3 linear = texture(inverseLut, lutCoord).rgb;
+    vec3 lutSize = vec3(textureSize(inverseLut, 0));
+    vec3 linear = texture(inverseLut, (lutCoord * (lutSize - 1.0) + 0.5) / lutSize).rgb;
     imageStore(dstLinear, coord, vec4(linear, display.a));
 }

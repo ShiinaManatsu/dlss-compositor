@@ -82,62 +82,24 @@ def _processor_for_display_view(
     look: str,
     direction: Any,
 ) -> Any:
-    transform_type = getattr(ocio, "DisplayViewTransform", None)
-    if transform_type is None:
-        if look:
-            log.warning("OCIO DisplayViewTransform is unavailable; baking display/view without look=%s", look)
+    if not look:
         return config.getProcessor(input_space, display, view, direction)
 
-    transform = transform_type()
-    for method_name, value in (
-        ("setSrc", input_space),
-        ("setDisplay", display),
-        ("setView", view),
-    ):
-        method = getattr(transform, method_name, None)
-        if method is not None:
-            method(value)
-    looks_method = getattr(transform, "setLooksOverride", None)
-    if looks_method is None:
-        looks_method = getattr(transform, "setLooks", None)
-    if look and looks_method is not None:
-        try:
-            looks_method(look)
-        except Exception as exc:
-            log.warning(
-                "OCIO DisplayViewTransform cannot set look=%s; baking display/view without look override: %s",
-                look,
-                exc,
-            )
-            look = ""
-    elif look:
-        log.warning("OCIO DisplayViewTransform cannot set look=%s; baking display/view without look override", look)
-        look = ""
-    looks_enabled_method = getattr(transform, "setLooksOverrideEnabled", None)
-    if looks_enabled_method is not None:
-        try:
-            looks_enabled_method(bool(look))
-        except Exception as exc:
-            if look:
-                log.warning(
-                    "OCIO DisplayViewTransform cannot enable look override=%s; baking display/view without look override: %s",
-                    look,
-                    exc,
-                )
-    direction_method = getattr(transform, "setDirection", None)
-    if direction_method is not None:
-        direction_method(direction)
+    transform = ocio.DisplayViewTransform()
+    transform.setSrc(input_space)
+    transform.setDisplay(display)
+    transform.setView(view)
+    pipeline = ocio.LegacyViewingPipeline()
+    pipeline.setDisplayViewTransform(transform)
+    pipeline.setLooksOverride(look)
+    pipeline.setLooksOverrideEnabled(True)
+    processor = pipeline.getProcessor(config, config.getCurrentContext())
+    if direction == ocio.TRANSFORM_DIR_FORWARD:
+        return processor
 
-    try:
-        return config.getProcessor(transform)
-    except Exception as exc:
-        if look:
-            log.warning(
-                "OCIO DisplayViewTransform processor failed with look=%s; baking display/view without look override: %s",
-                look,
-                exc,
-            )
-        return config.getProcessor(input_space, display, view, direction)
+    group = processor.createGroupTransform()
+    group.setDirection(direction)
+    return config.getProcessor(group)
 
 
 def _safe_name(value: str) -> str:

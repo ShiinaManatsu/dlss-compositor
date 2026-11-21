@@ -13,6 +13,10 @@ enum class PixelEncoding;
 
 float inferHdrMasteringNits(std::string_view viewTransform);
 
+enum class VideoDisplayEncoding { Rec709, DisplayP3, Rec2020, Hlg };
+
+VideoDisplayEncoding inferVideoDisplayEncoding(std::string_view displayDevice, bool usingDisplayLut);
+
 enum class VideoCodec {
     ProRes422HQ,
     H265Hevc,
@@ -40,7 +44,8 @@ public:
                  int queueLowWatermark = 0,
                  int encoderThreadCount = 0,
                  VideoCodec codec = VideoCodec::ProRes422HQ,
-                 H265EncoderOptions h265Options = {});
+                 H265EncoderOptions h265Options = {},
+                 VideoDisplayEncoding displayEncoding = VideoDisplayEncoding::Rec709);
     ~ProResWriter();
 
     ProResWriter(const ProResWriter&) = delete;
@@ -77,7 +82,8 @@ public:
                          int totalFrames,
                          std::function<void(int current, int total)> progressCallback,
                          VideoCodec codec = VideoCodec::ProRes422HQ,
-                         H265EncoderOptions h265Options = {});
+                         H265EncoderOptions h265Options = {},
+                         VideoDisplayEncoding displayEncoding = VideoDisplayEncoding::Rec709);
 
     void writeFrame(const std::vector<std::uint8_t>& rgba16f);
     void writePackedYuv422Frame(const std::vector<std::uint8_t>& packedWords);

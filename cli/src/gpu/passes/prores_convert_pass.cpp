@@ -54,12 +54,14 @@ struct PushConstants {
     std::uint32_t height = 0;
     std::uint32_t hdr = 0;
     std::uint32_t sceneLinear = 0;
+    std::uint32_t useBt2020Matrix = 0;
 };
-static_assert(sizeof(PushConstants) == 16);
+static_assert(sizeof(PushConstants) == 20);
 
 } // namespace
 
-ProresConvertPass::ProresConvertPass(VulkanContext* ctx) : m_ctx(ctx)
+ProresConvertPass::ProresConvertPass(VulkanContext* ctx, VideoDisplayEncoding displayEncoding)
+    : m_ctx(ctx), m_rec2020Sdr(displayEncoding == VideoDisplayEncoding::Rec2020)
 {
     if (!m_ctx) {
         throw std::runtime_error("ProresConvertPass: VulkanContext must not be null");
@@ -300,6 +302,7 @@ void ProresConvertPass::record(VkCommandBuffer cmd,
         height,
         hdr ? 1u : 0u,
         pixelEncoding == PixelEncoding::SceneLinear ? 1u : 0u,
+        (hdr || m_rec2020Sdr) ? 1u : 0u,
     };
     vkCmdPushConstants(cmd, m_pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
     vkCmdDispatch(cmd, ceilDiv((width + 1u) / 2u, 8u), ceilDiv(height, 8u), 1);

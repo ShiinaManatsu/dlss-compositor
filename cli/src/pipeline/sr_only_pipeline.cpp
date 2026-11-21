@@ -299,6 +299,7 @@ void SrOnlyPipeline::run(const SrOnlyConfig& config) {
                       dlssCfg.quality,
                       config.presetOverride);
         if (config.outputFormat == OutputFormat::ProRes422HQ || config.outputFormat == OutputFormat::H265Mp4) {
+            const auto displayEncoding = inferVideoDisplayEncoding(dlssCfg.display_device, lutTonemapPass != nullptr);
             proresWriter = std::make_unique<ProResProgressWriter>(
                 std::filesystem::path(config.outputDir) / config.filenameTemplate,
                 dlssCfg.output_resolution.width,
@@ -317,8 +318,8 @@ void SrOnlyPipeline::run(const SrOnlyConfig& config) {
                         total > 0 ? static_cast<float>(current) / static_cast<float>(total) : 0.0f);
                 },
                 config.outputFormat == OutputFormat::H265Mp4 ? VideoCodec::H265Hevc : VideoCodec::ProRes422HQ,
-                config.h265Options);
-            proresConvertPass = std::make_unique<ProresConvertPass>(m_ctx);
+                config.h265Options, displayEncoding);
+            proresConvertPass = std::make_unique<ProresConvertPass>(m_ctx, displayEncoding);
         }
 
         FramePrefetcher prefetcher(buildFramePaths(dlssCfg, inferInputDir(config)), kPrefetchDepth);

@@ -3,6 +3,7 @@
 #include "../texture_pool.h"
 #include "../vulkan_context.h"
 #include "../../io/encoder_registry.h"
+#include "../../io/prores_writer.h"
 
 #include <cstdint>
 #include <vector>
@@ -11,7 +12,8 @@ namespace dlss {
 
 class ProresConvertPass {
 public:
-    explicit ProresConvertPass(VulkanContext* ctx);
+    explicit ProresConvertPass(VulkanContext* ctx,
+                               VideoDisplayEncoding displayEncoding = VideoDisplayEncoding::Rec709);
     ~ProresConvertPass();
 
     ProresConvertPass(const ProresConvertPass&) = delete;
@@ -35,6 +37,7 @@ private:
                 VkImageLayout srcLayout);
 
     VulkanContext* m_ctx = nullptr;
+    bool m_rec2020Sdr = false;
     VkPipeline m_pipeline = VK_NULL_HANDLE;
     VkPipelineLayout m_pipelineLayout = VK_NULL_HANDLE;
     VkDescriptorSetLayout m_descSetLayout = VK_NULL_HANDLE;
