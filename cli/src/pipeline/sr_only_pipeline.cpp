@@ -264,7 +264,6 @@ void SrOnlyPipeline::run(const SrOnlyConfig& config) {
         DlssSrPass srPass(m_ngx, m_ctx, &pool);
         DepthConversionPass depthPass(m_ctx);
         MvConversionPass mvPass(m_ctx);
-        PreviewPass previewPass(m_ctx);
         TonemapMode tonemapMode = dlssCfg.is_hdr ? TonemapMode::HDR : TonemapMode::LDR;
         TonemapPass tonemapPass(m_ctx);
         std::unique_ptr<LutTonemapPass> lutTonemapPass;
@@ -291,6 +290,8 @@ void SrOnlyPipeline::run(const SrOnlyConfig& config) {
         std::unique_ptr<ProResProgressWriter> proresWriter;
         std::unique_ptr<ProresConvertPass> proresConvertPass;
         const bool outputSceneLinear = config.outputFormat == OutputFormat::ExrLinear;
+        const auto displayEncoding = inferVideoDisplayEncoding(dlssCfg.display_device, lutTonemapPass != nullptr);
+        PreviewPass previewPass(m_ctx, displayEncoding);
 
         srPass.create(dlssCfg.render_resolution.width,
                       dlssCfg.render_resolution.height,
@@ -299,7 +300,6 @@ void SrOnlyPipeline::run(const SrOnlyConfig& config) {
                       dlssCfg.quality,
                       config.presetOverride);
         if (config.outputFormat == OutputFormat::ProRes422HQ || config.outputFormat == OutputFormat::H265Mp4) {
-            const auto displayEncoding = inferVideoDisplayEncoding(dlssCfg.display_device, lutTonemapPass != nullptr);
             proresWriter = std::make_unique<ProResProgressWriter>(
                 std::filesystem::path(config.outputDir) / config.filenameTemplate,
                 dlssCfg.output_resolution.width,
@@ -460,7 +460,8 @@ void SrOnlyPipeline::run(const SrOnlyConfig& config) {
             if (config.previewRgba8Callback && (!config.wantsPreviewFrame || config.wantsPreviewFrame())) {
                 PreviewReadback preview = outputSceneLinear
                     ? previewPass.renderAndReadback(colorOutput, PreviewInputMode::SceneLinear, dlssCfg.is_hdr)
-                    : previewPass.renderAndReadback(displayOutput, PreviewInputMode::DisplayReady, dlssCfg.is_hdr);
+                    : previewPass.renderAndReadback(displayOutput, PreviewInputMode::DisplayReady, dlssCfg.is_hdr,
+                                                    VK_IMAGE_LAYOUT_GENERAL);
                 if (!preview.rgba8.empty()) {
                     config.previewRgba8Callback(preview.rgba8, preview.width, preview.height);
                 }

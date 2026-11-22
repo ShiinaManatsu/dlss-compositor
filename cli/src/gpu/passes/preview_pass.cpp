@@ -49,13 +49,14 @@ std::uint32_t ceilDiv(std::uint32_t value, std::uint32_t divisor) {
 struct PreviewPushConstants {
     std::int32_t mode = 0;
     std::int32_t hdr = 0;
+    std::int32_t displayEncoding = 0;
 };
-static_assert(sizeof(PreviewPushConstants) == 8);
+static_assert(sizeof(PreviewPushConstants) == 12);
 
 } // namespace
 
-PreviewPass::PreviewPass(VulkanContext* ctx)
-    : m_ctx(ctx), m_pool(ctx, 64ull * 1024ull * 1024ull) {
+PreviewPass::PreviewPass(VulkanContext* ctx, VideoDisplayEncoding displayEncoding)
+    : m_ctx(ctx), m_displayEncoding(displayEncoding), m_pool(ctx, 64ull * 1024ull * 1024ull) {
     if (!m_ctx) {
         throw std::runtime_error("PreviewPass: VulkanContext must not be null");
     }
@@ -194,7 +195,8 @@ void PreviewPass::record(VkCommandBuffer cmd,
                          PooledTextureHandle dst,
                          PreviewInputMode mode,
                          bool hdr,
-                         VkImageLayout srcLayout) {
+                         VkImageLayout srcLayout,
+                         VideoDisplayEncoding displayEncoding) {
     VkDescriptorSet descriptorSet = VK_NULL_HANDLE;
     VkDescriptorSetAllocateInfo allocInfo{};
     allocInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
@@ -250,7 +252,8 @@ void PreviewPass::record(VkCommandBuffer cmd,
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipelineLayout, 0, 1, &descriptorSet, 0, nullptr);
-    PreviewPushConstants pc{static_cast<std::int32_t>(mode), hdr ? 1 : 0};
+    PreviewPushConstants pc{static_cast<std::int32_t>(mode), hdr ? 1 : 0,
+                            static_cast<std::int32_t>(displayEncoding)};
     vkCmdPushConstants(cmd, m_pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
     vkCmdDispatch(cmd, ceilDiv(dst->desc.width, 8), ceilDiv(dst->desc.height, 8), 1);
 }
@@ -295,11 +298,12 @@ PreviewReadback PreviewPass::renderAndReadback(PooledTextureHandle src,
     PooledTextureHandle stepSrc = src;
     VkImageLayout stepLayout = srcLayout;
     for (const auto& step : chain) {
-        record(cmd, stepSrc, step.tex, PreviewInputMode::DisplayReady, /*hdr=*/false, stepLayout);
+        record(cmd, stepSrc, step.tex, PreviewInputMode::DisplayReady, false, stepLayout,
+               VideoDisplayEncoding::Rec709);
         stepSrc = step.tex;
         stepLayout = VK_IMAGE_LAYOUT_GENERAL;
     }
-    record(cmd, stepSrc, preview, mode, hdr, stepLayout);
+    record(cmd, stepSrc, preview, mode, hdr, stepLayout, m_displayEncoding);
 
     VkImageMemoryBarrier2 toTransfer{};
     toTransfer.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;

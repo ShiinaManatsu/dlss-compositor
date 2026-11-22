@@ -363,7 +363,8 @@ void FgOnlyPipeline::run(const FgOnlyConfig& config) {
         } else {
             LOG_INFO("[FG-only] No tonemap LUT configured; using built-in tonemap shader");
         }
-        PreviewPass previewPass(m_ctx);
+        const auto displayEncoding = inferVideoDisplayEncoding(dlssCfg.display_device, lutTonemapPass != nullptr);
+        PreviewPass previewPass(m_ctx, displayEncoding);
         const int writerThreads = std::clamp(config.writerThreads, 1, 32);
         const int writerQueueMultiplier = std::clamp(config.writerQueueMultiplier, 1, 64);
         const int writerQueueLow = writerThreads;
@@ -390,7 +391,6 @@ void FgOnlyPipeline::run(const FgOnlyConfig& config) {
         const uint32_t w = dlssCfg.output_resolution.width;
         const uint32_t h = dlssCfg.output_resolution.height;
         if (config.outputFormat == OutputFormat::ProRes422HQ || config.outputFormat == OutputFormat::H265Mp4) {
-            const auto displayEncoding = inferVideoDisplayEncoding(dlssCfg.display_device, lutTonemapPass != nullptr);
             proresWriter = std::make_unique<ProResProgressWriter>(
                 std::filesystem::path(config.outputDir) / config.filenameTemplate,
                 w,

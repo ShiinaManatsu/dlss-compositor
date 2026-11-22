@@ -13,7 +13,7 @@ enum class PixelEncoding;
 
 float inferHdrMasteringNits(std::string_view viewTransform);
 
-enum class VideoDisplayEncoding { Rec709, DisplayP3, Rec2020, Hlg };
+enum class VideoDisplayEncoding { Rec709, DisplayP3, Rec2020, Hlg, Rec1886 };
 
 VideoDisplayEncoding inferVideoDisplayEncoding(std::string_view displayDevice, bool usingDisplayLut);
 

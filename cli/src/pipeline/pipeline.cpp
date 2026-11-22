@@ -514,7 +514,8 @@ void Pipeline::run(const PipelineConfig& config) {
         }
 
         // Preview
-        PreviewPass previewPass(m_ctx);
+        const auto displayEncoding = inferVideoDisplayEncoding(dlssCfg.display_device, lutTonemap != nullptr);
+        PreviewPass previewPass(m_ctx, displayEncoding);
 
         // Output writers
         const int writerThreads = std::clamp(config.writerThreads, 1, 32);
@@ -530,7 +531,6 @@ void Pipeline::run(const PipelineConfig& config) {
         const bool useProRes = (config.outputFormat == OutputFormat::ProRes422HQ ||
                                 config.outputFormat == OutputFormat::H265Mp4);
         if (useProRes) {
-            const auto displayEncoding = inferVideoDisplayEncoding(dlssCfg.display_device, lutTonemap != nullptr);
             const auto outPath = pathFromUtf8(config.outputDir) / pathFromUtf8(config.filenameTemplate);
             proresWriter = std::make_unique<ProResProgressWriter>(
                 outPath, oW, oH,

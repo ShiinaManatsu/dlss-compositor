@@ -2,6 +2,7 @@
 
 #include "../texture_pool.h"
 #include "../vulkan_context.h"
+#include "../../io/prores_writer.h"
 
 #include <cstdint>
 #include <vector>
@@ -21,7 +22,8 @@ struct PreviewReadback {
 
 class PreviewPass {
 public:
-    explicit PreviewPass(VulkanContext* ctx);
+    explicit PreviewPass(VulkanContext* ctx,
+                         VideoDisplayEncoding displayEncoding = VideoDisplayEncoding::Rec709);
     ~PreviewPass();
 
     PreviewPass(const PreviewPass&) = delete;
@@ -44,9 +46,11 @@ private:
                 PooledTextureHandle dst,
                 PreviewInputMode mode,
                 bool hdr,
-                VkImageLayout srcLayout);
+                VkImageLayout srcLayout,
+                VideoDisplayEncoding displayEncoding);
 
     VulkanContext* m_ctx = nullptr;
+    VideoDisplayEncoding m_displayEncoding;
     TexturePool m_pool;
     VkPipeline m_pipeline = VK_NULL_HANDLE;
     VkPipelineLayout m_pipelineLayout = VK_NULL_HANDLE;

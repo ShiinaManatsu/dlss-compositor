@@ -8,7 +8,22 @@ layout(set = 0, binding = 1, rgba8) uniform image2D dstPreview;
 layout(push_constant) uniform PushConstants {
     int mode; // 0 = scene-linear, 1 = display-ready
     int hdr;
+    int displayEncoding;
 } pc;
+
+const int DISPLAY_P3 = 1;
+const int REC_2020 = 2;
+const int HLG = 3;
+const int REC_1886 = 4;
+
+const mat3 rec2020ToSrgb = mat3(
+    1.660491, -0.124550, -0.018151,
+    -0.587641, 1.132900, -0.100579,
+    -0.072850, -0.008349, 1.118730);
+const mat3 displayP3ToSrgb = mat3(
+    1.224940, -0.042057, -0.019638,
+    -0.224940, 1.042057, -0.078636,
+    0.0, 0.0, 1.098274);
 
 vec3 srgbEncode(vec3 linear) {
     vec3 c = clamp(linear, vec3(0.0), vec3(1.0));
@@ -54,8 +69,24 @@ vec3 pqToNits(vec3 pq) {
 
 vec3 displayReadyToSdr(vec3 c) {
     if (pc.hdr != 0) {
-        vec3 nits = pqToNits(c);
-        return srgbEncode(hableTonemap(nits / 1000.0));
+        vec3 relativeLight;
+        if (pc.displayEncoding == HLG) {
+            vec3 linear = mix(c * c / 3.0,
+                              (exp((c - 0.55991073) / 0.17883277) + 0.28466892) / 12.0,
+                              step(vec3(0.5), c));
+            relativeLight = linear * pow(dot(linear, vec3(0.2627, 0.6780, 0.0593)), 0.2);
+        } else {
+            relativeLight = pqToNits(c) / 1000.0;
+        }
+        return srgbEncode(hableTonemap(rec2020ToSrgb * relativeLight));
+    }
+    if (pc.displayEncoding == REC_2020)
+        return srgbEncode(rec2020ToSrgb * pow(c, vec3(2.4)));
+    if (pc.displayEncoding == REC_1886)
+        return srgbEncode(pow(c, vec3(2.4)));
+    if (pc.displayEncoding == DISPLAY_P3) {
+        vec3 linear = mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c));
+        return srgbEncode(displayP3ToSrgb * linear);
     }
     return c;
 }
