@@ -109,7 +109,8 @@ std::int64_t concatVideoFiles(const std::vector<std::filesystem::path>& inputs,
         if (!outStream) { avformat_free_context(out); fail("cannot allocate output stream"); }
         err = avcodec_parameters_copy(outStream->codecpar, segs[0].stream->codecpar);
         if (err < 0) { avformat_free_context(out); fail("cannot copy codec parameters: " + fferr(err)); }
-        outStream->codecpar->codec_tag = 0;
+        const bool proResVideo = outStream->codecpar->codec_id == AV_CODEC_ID_PRORES;
+        if (!proResVideo) outStream->codecpar->codec_tag = 0;
         // Same track time base as the writer ({1,15360} for our ProRes MOVs) —
         // per-sample durations land on the true frame period, so demuxers see
         // the real frame rate instead of the tick-rate echo (see prores_writer).
@@ -124,10 +125,12 @@ std::int64_t concatVideoFiles(const std::vector<std::filesystem::path>& inputs,
             if (err < 0) { avformat_free_context(out); fail("cannot open output: " + fferr(err)); }
         }
 
-        // Match the writer's fragmented MOV/MP4 (crash-safe moof fragments);
-        // write_colr carries the copied codecpar colors into a colr box.
         AVDictionary* muxOptions = nullptr;
-        if (!guideVideo) av_dict_set(&muxOptions, "movflags", "+write_colr+frag_keyframe+empty_moov+default_base_moof", 0);
+        if (!guideVideo) {
+            av_dict_set(&muxOptions, "movflags", proResVideo
+                ? "+write_colr+frag_keyframe+hybrid_fragmented"
+                : "+write_colr+frag_keyframe+empty_moov+default_base_moof", 0);
+        }
         err = avformat_write_header(out, &muxOptions);
         av_dict_free(&muxOptions);
         if (err < 0) { avio_closep(&out->pb); avformat_free_context(out); fail("cannot write output header: " + fferr(err)); }

@@ -26,6 +26,8 @@ The app launches Blender in the background and configures render passes and came
 | SDR | ProRes 422 HQ (MOV), scene-linear OpenEXR, 16-bit PNG |
 | HDR | ProRes 422 HQ (MOV, HDR10/PQ), scene-linear OpenEXR |
 
+ProRes exports write recoverable MOV fragments during rendering and finalize as standard, non-fragmented MOVs for Premiere Pro. If the process crashes before finalization, remux the recovered file with `ffmpeg -i interrupted.mov -c copy recovered.mov` before importing it.
+
 The cache holds temporary multilayer EXRs, which the engine reclaims as it processes them. **滚动并行渲染** (Rolling parallel rendering) lets multiple Blender processes render frame ranges while a single DLSS session processes frames in order. Bake stateful simulations before using multiple Blender processes.
 
 ## NR / FG tool

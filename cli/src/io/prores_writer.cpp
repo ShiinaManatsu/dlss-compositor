@@ -217,6 +217,7 @@ VideoDisplayEncoding inferVideoDisplayEncoding(std::string_view displayDevice, b
     if (usingDisplayLut && displayDevice == "Rec.2020") return VideoDisplayEncoding::Rec2020;
     if (usingDisplayLut && displayDevice == "Display P3") return VideoDisplayEncoding::DisplayP3;
     if (usingDisplayLut && displayDevice == "Rec.2100-HLG") return VideoDisplayEncoding::Hlg;
+    if (usingDisplayLut && displayDevice == "Rec.1886") return VideoDisplayEncoding::Rec1886;
     return VideoDisplayEncoding::Rec709;
 }
 
@@ -442,12 +443,9 @@ ProResWriter::ProResWriter(const std::filesystem::path& outputPath,
         }
     }
     AVDictionary* muxOptions = nullptr;
-    // Fragmented MOV/MP4: minimal moov up front, one moof fragment per keyframe.
-    // Everything written so far stays playable even if the process dies before
-    // the trailer — a stop or crash no longer destroys the whole take.
-    {
-        av_dict_set(&muxOptions, "movflags", "+write_colr+frag_keyframe+empty_moov+default_base_moof", 0);
-    }
+    av_dict_set(&muxOptions, "movflags", videoCodec == VideoCodec::ProRes422HQ
+        ? "+write_colr+frag_keyframe+hybrid_fragmented"
+        : "+write_colr+frag_keyframe+empty_moov+default_base_moof", 0);
     err = avformat_write_header(m_impl->format, &muxOptions);
     av_dict_free(&muxOptions);
     if (err < 0) {
