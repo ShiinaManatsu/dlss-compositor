@@ -3,18 +3,20 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 /**
- * Assembles app/pack/backend — the runtime bundle electron-builder ships as
- * resources/backend:
- *   cli/         dlss-compositor-cli.exe + *.spv + SDK 310.9.16.0 nvngx DLLs
+ * Assembles app/pack/backend — the runtime bundle Tauri 2 ships as
+ * <install-dir>/backend:
+ *   cli/         dlss-compositor-cli.exe + *.spv + nvngx feature DLLs
+ *                (includes resources/nvngx_dlssnr.dll when present, unless
+ *                 --without-nr or DC_EXCLUDE_NR=1 is passed)
  *   pipeline/    Blender-side python (runs inside Blender, not system python)
- *   blender-plugin/dlss_compositor/lut_generator.py   (imported by inject.py)
  *
- * NGX core (`nvngx.dll`) comes from the driver and is never bundled.
+ * NGX core (`_nvngx.dll`) comes from the driver and is never bundled.
  */
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const appDir = path.resolve(here, '..');
 const repoRoot = path.resolve(appDir, '..');
+const excludeNr = process.argv.includes('--without-nr') || process.env.DC_EXCLUDE_NR === '1';
 
 const cliDir = [process.env.DC_CLI_DIR, path.join(repoRoot, 'build', 'x64-windows-msvc-release', 'Release')]
   .filter(Boolean)
@@ -39,10 +41,16 @@ function copyTo(from, toDir) {
   copyFileSync(from, path.join(toDir, path.basename(from)));
 }
 
-// --- cli bundle: exe + shaders from the build dir, DLLs from resources/ ---
+// --- cli bundle: exe + dlss-memfs + shaders from the build dir, DLLs from resources/ ---
 const cliDest = path.join(dest, 'cli');
 mkdirSync(cliDest, {recursive: true});
 copyFileSync(path.join(cliDir, 'dlss-compositor-cli.exe'), path.join(cliDest, 'dlss-compositor-cli.exe'));
+const dlssMemfsExe = path.join(cliDir, 'dlss-memfs.exe');
+if (existsSync(dlssMemfsExe)) {
+  copyFileSync(dlssMemfsExe, path.join(cliDest, 'dlss-memfs.exe'));
+} else {
+  console.warn(`pack-backend: 警告：缺少 ${dlssMemfsExe}（将回退到旧版 memfs-x64.exe）`);
+}
 for (const name of readdirSync(cliDir)) {
   if (name.endsWith('.spv')) {
     copyFileSync(path.join(cliDir, name), path.join(cliDest, name));
@@ -52,6 +60,12 @@ for (const dll of ['nvngx_dlss.dll', 'nvngx_dlssd.dll', 'nvngx_dlssg.dll']) {
   const localDll = path.join(repoRoot, 'resources', dll);
   const sdkDll = path.join(repoRoot, 'DLSS', 'lib', 'Windows_x86_64', 'rel', dll);
   copyTo(existsSync(localDll) ? localDll : sdkDll, cliDest);
+}
+const nrDll = path.join(repoRoot, 'resources', 'nvngx_dlssnr.dll');
+let bundledNr = false;
+if (!excludeNr && existsSync(nrDll)) {
+  copyTo(nrDll, cliDest);
+  bundledNr = true;
 }
 
 // --- VC++ runtime: the CLI is /MD, Electron is not — a clean Windows box has
@@ -113,17 +127,23 @@ for (const script of [
   'inspect_blend.py',
   'inspect_scene.py',
   'jitter.py',
+  'lut_generator.py',
   'session_config.py',
   'ramdisk.py',
 ]) {
   copyTo(path.join(repoRoot, 'pipeline', script), pipelineDest);
 }
 
-// --- lut generator from the blender plugin (inject.py sys.path) ---
-copyTo(
-  path.join(repoRoot, 'blender-plugin', 'dlss_compositor', 'lut_generator.py'),
-  path.join(dest, 'blender-plugin', 'dlss_compositor')
-);
+// --- WinFsp redistributable (MSI + memfs-x64.exe for zero-UAC RAM cache) ---
+const redistDest = path.join(dest, 'redist');
+for (const file of ['winfsp.msi', 'memfs-x64.exe']) {
+  const src = path.join(repoRoot, 'resources', file);
+  if (existsSync(src)) {
+    copyTo(src, redistDest);
+  } else {
+    console.warn(`pack-backend: 警告：缺少 ${src}（跳过 WinFsp 打包）`);
+  }
+}
 
 function dirSize(dir) {
   let total = 0;
@@ -135,5 +155,5 @@ function dirSize(dir) {
 }
 
 console.log(
-  `pack-backend: ${dest} ${(dirSize(dest) / 1048576).toFixed(1)} MB (cli from ${cliDir})`
+  `pack-backend: ${dest} ${(dirSize(dest) / 1048576).toFixed(1)} MB (cli from ${cliDir}, nr=${bundledNr ? 'bundled' : excludeNr ? 'excluded' : 'missing'})`
 );

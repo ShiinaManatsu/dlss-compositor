@@ -11,6 +11,7 @@ Vector socket is VECTOR with 4 dimensions (RGBA-width), matching DC-16.
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import math
 import os
@@ -47,9 +48,6 @@ from session_config import (  # noqa: E402
     validate_render_percentage,
 )
 
-_PLUGIN_LUT = Path(__file__).resolve().parent.parent / "blender-plugin" / "dlss_compositor"
-if str(_PLUGIN_LUT) not in sys.path:
-    sys.path.insert(0, str(_PLUGIN_LUT))
 from lut_generator import generate_tonemap_lut  # noqa: E402
 
 OUTPUT_LABEL = "DLSS_Pipeline_V3"
@@ -130,6 +128,11 @@ def parse_args() -> argparse.Namespace:
         "--skip-config",
         action="store_true",
         help="insert File Output and render, but do not rewrite dlssconfig.json",
+    )
+    parser.add_argument(
+        "--skip-existing",
+        action="store_true",
+        help="skip frames whose numeric EXR already exists in output_dir (for paused resume)",
     )
     parser.add_argument(
         "--quality",
@@ -1074,7 +1077,28 @@ def main() -> int:
         return 0
 
     if args.worker_publish_dir is None:
-        bpy.ops.render.render(animation=True)
+        if args.skip_existing:
+            missing_runs: list[tuple[int, int]] = []
+            run_start: int | None = None
+            for fnum in range(frame_start, frame_end + 1):
+                candidate = output_dir / f"{fnum:04d}.exr"
+                exists = candidate.is_file() and candidate.stat().st_size > 0
+                if not exists:
+                    if run_start is None:
+                        run_start = fnum
+                elif run_start is not None:
+                    missing_runs.append((run_start, fnum - 1))
+                    run_start = None
+            if run_start is not None:
+                missing_runs.append((run_start, frame_end))
+            for seg_s, seg_e in missing_runs:
+                scene.frame_start = seg_s
+                scene.frame_end = seg_e
+                bpy.ops.render.render(animation=True)
+            scene.frame_start = frame_start
+            scene.frame_end = frame_end
+        else:
+            bpy.ops.render.render(animation=True)
     else:
         publish_dir = args.worker_publish_dir.absolute()
         if not publish_dir.is_dir():
@@ -1118,6 +1142,7 @@ def main() -> int:
             if camera is not None:
                 camera.data.shift_x = base_shift_x
                 camera.data.shift_y = base_shift_y
+            gc.collect()
             emit("worker_done", start=first, end=last)
 
     if camera is not None:

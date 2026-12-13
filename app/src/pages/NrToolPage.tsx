@@ -3,15 +3,14 @@ import {ActionButton, Text} from '@react-spectrum/s2/ActionButton';
 import {Workbench} from '../Workbench';
 import {Disclosure, DisclosurePanel, DisclosureTitle} from '@react-spectrum/s2/Disclosure';
 import {Picker, PickerItem} from '@react-spectrum/s2/Picker';
-import {ProgressBar} from '@react-spectrum/s2/ProgressBar';
 import {Slider} from '@react-spectrum/s2/Slider';
 import {Switch} from '@react-spectrum/s2/Switch';
+import {GlowProgressBar} from '../components/GlowProgressBar';
 import {TextField} from '@react-spectrum/s2/TextField';
 import {ToggleButton} from '@react-spectrum/s2/ToggleButton';
 import {ToggleButtonGroup} from '@react-spectrum/s2/ToggleButtonGroup';
 import FolderOpen from '@react-spectrum/s2/icons/FolderOpen';
-import Pause from '@react-spectrum/s2/icons/Pause';
-import Play from '@react-spectrum/s2/icons/Play';
+import {PauseSolidIcon, PlaySolidIcon} from '../components/MediaIcons';
 import {useNrSession} from '../nrSession';
 import {userErrorMessage} from '../errors';
 import {style} from '@react-spectrum/s2/style' with {type: 'macro'};
@@ -686,12 +685,13 @@ export function NrToolPage({active}: {active: boolean}) {
           </div>
           <div className={`nr-bottom ${exporting ? 'is-busy' : 'is-idle'}`}>
             <div inert={!exporting} className={`nr-export-bar ${exporting ? '' : 'is-hidden'} ${style({backgroundColor: 'layer-2', borderRadius: 'lg'})}`}>
-              <ProgressBar
-                aria-label="导出进度"
+              <GlowProgressBar
+                ariaLabel="导出进度"
                 label="导出中"
                 value={exportPercent}
-                size="S"
-                styles={style({width: 'full'})}
+                tone="active"
+                animated
+                showPercent
               />
             </div>
             <div inert={exporting} className={`nr-timeline ${exporting ? 'is-hidden' : ''} ${style({backgroundColor: 'layer-2', borderRadius: 'lg'})}`}>
@@ -700,7 +700,7 @@ export function NrToolPage({active}: {active: boolean}) {
                 aria-label={playing ? '暂停' : '播放'}
                 isDisabled={!info || exporting}
                 onPress={togglePlay}>
-                <div slot="icon">{playing ? <Pause /> : <Play />}</div>
+                {playing ? <PauseSolidIcon /> : <PlaySolidIcon />}
               </ActionButton>
               <Slider
                 aria-label="帧"

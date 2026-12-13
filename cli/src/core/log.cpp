@@ -51,6 +51,22 @@ std::filesystem::path logPath() {
     return executableDir() / "logs" / kLogFileName;
 }
 
+std::filesystem::path fallbackLogPath() {
+#if defined(_WIN32)
+    if (const char* localAppData = std::getenv("LOCALAPPDATA")) {
+        if (*localAppData != '\0') {
+            return std::filesystem::path(localAppData) / "DLSS Compositor" / "logs" / kLogFileName;
+        }
+    }
+#endif
+    std::error_code ec;
+    const auto tempDir = std::filesystem::temp_directory_path(ec);
+    if (!ec && !tempDir.empty()) {
+        return tempDir / "dlss-compositor" / "logs" / kLogFileName;
+    }
+    return {};
+}
+
 void resetLogFiles(const std::filesystem::path& path) {
     std::error_code ignored;
     std::filesystem::remove(path, ignored);
@@ -63,6 +79,26 @@ void resetLogFiles(const std::filesystem::path& path) {
     }
 
     std::ofstream(path, std::ios::trunc).close();
+}
+
+std::shared_ptr<spdlog::sinks::sink> tryCreateFileSink(const std::filesystem::path& filePath, bool resetFile) {
+    if (filePath.empty()) {
+        return nullptr;
+    }
+    try {
+        std::error_code ec;
+        std::filesystem::create_directories(filePath.parent_path(), ec);
+        if (ec) {
+            return nullptr;
+        }
+        if (resetFile) {
+            resetLogFiles(filePath);
+        }
+        return std::make_shared<spdlog::sinks::rotating_file_sink_mt>(
+            filePath.string(), kMaxFileSize, kMaxFiles);
+    } catch (const std::exception&) {
+        return nullptr;
+    }
 }
 
 spdlog::level::level_enum parseLevel(std::string_view level) {
@@ -158,16 +194,16 @@ private:
             return;
         }
 
-        const auto filePath = logPath();
-        std::error_code ignored;
-        std::filesystem::create_directories(filePath.parent_path(), ignored);
-        if (resetFile) {
-            resetLogFiles(filePath);
-        }
-
         auto stderrSink = std::make_shared<spdlog::sinks::stderr_color_sink_mt>();
-        auto rotatingFileSink = std::make_shared<spdlog::sinks::rotating_file_sink_mt>(filePath.string(), kMaxFileSize, kMaxFiles);
-        std::vector<spdlog::sink_ptr> sinks{stderrSink, rotatingFileSink};
+        std::vector<spdlog::sink_ptr> sinks{stderrSink};
+
+        auto rotatingFileSink = tryCreateFileSink(logPath(), resetFile);
+        if (!rotatingFileSink) {
+            rotatingFileSink = tryCreateFileSink(fallbackLogPath(), resetFile);
+        }
+        if (rotatingFileSink) {
+            sinks.push_back(rotatingFileSink);
+        }
 
         auto logger = std::make_shared<spdlog::logger>(kLoggerName, sinks.begin(), sinks.end());
         logger->set_pattern(kPattern);

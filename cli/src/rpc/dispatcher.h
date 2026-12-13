@@ -1,9 +1,8 @@
 // =============================================================================
 // dlss/rpc — RpcDispatcher (transport-agnostic)
 //
-// Receives nlohmann::json requests, returns nlohmann::json responses.
-// Used by both MethodChannel (native plugin, transport_native.cpp) and
-// JSON-RPC stdio (fallback CLI, transport_stdio.cpp).
+// Receives nlohmann::json requests, returns nlohmann::json responses over
+// JSON-RPC stdio (transport_stdio.cpp).
 //
 // Pipeline ownership:
 //   Call bindGpu(ctx, ngx) once after Vulkan/NGX are initialised.
@@ -34,7 +33,7 @@ namespace dlss {
 class VulkanContext;
 class NgxContext;
 
-/// Lock-free progress struct for getProgress (must be < 10ms per read).
+/// Lock-free progress struct for progress reads (< 10ms).
 /// alignas(64) keeps the struct on its own cache line to prevent false sharing
 /// between the render worker thread (writer) and any RPC reader thread.
 /// MSVC C4324 (struct padded due to alignas) is intentional here — that is
@@ -63,10 +62,9 @@ struct alignas(64) RenderProgress {
 
 /// Transport-agnostic RPC dispatcher.
 ///
-/// Lifetime: one instance per process; both MethodChannel + stdio transports
-/// share it.  Call bindGpu() after Vulkan/NGX boot.  All handlers are
-/// reentrant and lock-free with respect to progress; start_job uses a single
-/// std::atomic<bool> to gate re-entry.
+/// Lifetime: one instance per `--rpc-stdio` process. Call bindGpu() after
+/// Vulkan/NGX boot. All handlers are reentrant and lock-free with respect to
+/// progress; start_job uses a single std::atomic<bool> to gate re-entry.
 class RpcDispatcher {
 public:
     RpcDispatcher();
@@ -102,32 +100,22 @@ public:
 
 private:
     // ── Handler implementations ──────────────────────────────────────────────
-    // Legacy two-step API (kept for MethodChannel compat)
-    nlohmann::json handleSetTask(const nlohmann::json& p);
-    nlohmann::json handleCheckReady(const nlohmann::json& p);
-    nlohmann::json handleCheckOutputCollisions(const nlohmann::json& p);
-    nlohmann::json handleStartTask(const nlohmann::json& p);
-    // One-shot API used by run.py / Electron
+    // Pipeline API (Electron / pipeline/run.py)
     nlohmann::json handleStartJob(const nlohmann::json& p);
     nlohmann::json handleStop(const nlohmann::json& p);
     nlohmann::json handleProgress(const nlohmann::json& p);
     nlohmann::json handlePreviewFrame(const nlohmann::json& p);
+    nlohmann::json handleConcatVideos(const nlohmann::json& p);
     // NR tool (standalone DLSSNR compositor pass)
     nlohmann::json handleNrToolOpen(const nlohmann::json& p);
     nlohmann::json handleNrToolPreview(const nlohmann::json& p);
     nlohmann::json handleNrToolExport(const nlohmann::json& p);
     nlohmann::json handleNrToolClose(const nlohmann::json& p);
-    // Segmented rendering: stream-copy concat of ProRes/H265 segment files
-    nlohmann::json handleMovConcat(const nlohmann::json& p);
-    // Status / debug
+    // Status
     nlohmann::json handleGetStatus(const nlohmann::json& p);
-    nlohmann::json handleGetTaskState(const nlohmann::json& p);
-    nlohmann::json handleGetProgress(const nlohmann::json& p);
-    nlohmann::json handleGetPreviewFrame(const nlohmann::json& p);
-    nlohmann::json handleSetDebugMode(const nlohmann::json& p);
 
     // ── Helpers ──────────────────────────────────────────────────────────────
-    /// Build PipelineConfig from a start_job / startTask JSON params object.
+    /// Build PipelineConfig from a start_job JSON params object.
     /// Throws std::runtime_error on bad params.
     PipelineConfig buildPipelineConfig(const nlohmann::json& p);
 
@@ -166,11 +154,6 @@ private:
     std::vector<uint8_t>    m_previewJpeg;
     std::atomic<uint32_t>   m_previewW{0};
     std::atomic<uint32_t>   m_previewH{0};
-
-    // Stored task config (from legacy setTask call).
-    nlohmann::json    m_taskConfig;
-    std::string       m_currentTaskId;
-    std::atomic<bool> m_taskRunning{false};
 };
 
 /// Declaration only — definition in transport_stdio.cpp.

@@ -1,11 +1,12 @@
+import {useState} from 'react';
+import {ActionButton} from '@react-spectrum/s2/ActionButton';
 import {Content, InlineAlert} from '@react-spectrum/s2/InlineAlert';
 import {LabeledValue} from '@react-spectrum/s2/LabeledValue';
-import {Link} from '@react-spectrum/s2/Link';
 import {Picker, PickerItem} from '@react-spectrum/s2/Picker';
 import {Switch} from '@react-spectrum/s2/Switch';
 import {Button} from '@react-spectrum/s2/Button';
+import Refresh from '@react-spectrum/s2/icons/Refresh';
 import {getAppVersion, useApp, type ColorSchemePref} from '../appState';
-import {userErrorMessage} from '../errors';
 import {style} from '@react-spectrum/s2/style' with {type: 'macro'};
 
 const SCHEME_OPTIONS = [
@@ -14,11 +15,17 @@ const SCHEME_OPTIONS = [
   {id: 'system', label: '跟随系统'}
 ] as const;
 
+function formatGb(bytes: number): string {
+  const gb = bytes / (1024 ** 3);
+  return gb >= 100 ? `${Math.round(gb)} GB` : `${gb.toFixed(1)} GB`;
+}
+
 export function SettingsPage() {
   const app = useApp();
   const probe = app.probe;
-  const ramOk = probe?.ramdisk.ok;
-  const imdiskOk = probe?.imdisk.ok;
+  const winfsp = probe?.winfsp;
+  const mem = probe?.memory;
+  const [installMsg, setInstallMsg] = useState<string | null>(null);
 
   return (
     <div className={`page-settings ${style({backgroundColor: 'layer-1', borderRadius: 'xl'})}`}>
@@ -46,21 +53,57 @@ export function SettingsPage() {
       </section>
 
       <section className="settings-group">
+        <h3 className={style({font: 'heading-sm'})}>内存缓存</h3>
+        <div className="probe-line" style={{maxWidth: 460}}>
+          <LabeledValue
+            label="WinFsp 驱动"
+            value={winfsp?.ok ? '就绪（按需挂载，退出自动回收）' : '未安装'}
+          />
+          <ActionButton size="S" aria-label="刷新环境状态" onPress={() => app.refreshProbe()}>
+            <Refresh />
+          </ActionButton>
+        </div>
+        <LabeledValue
+          label="系统内存"
+          value={
+            mem
+              ? `总计 ${formatGb(mem.totalBytes)} · 可用 ${formatGb(mem.availBytes)} · 默认配额 ${mem.defaultCacheGb} GB (10%)`
+              : '检测中…'
+          }
+        />
+        {!winfsp?.ok && winfsp?.msiAvailable ? (
+          <div style={{display: 'flex', alignItems: 'center', gap: 10}}>
+            <Button
+              size="S"
+              variant="accent"
+              onPress={() => {
+                setInstallMsg('正在启动 WinFsp 安装向导…');
+                void window.dlss.installWinfsp().then((res) => {
+                  if (res.ok) {
+                    setInstallMsg('安装完成后点击右侧刷新按钮');
+                  } else {
+                    setInstallMsg(res.error || '启动安装失败');
+                  }
+                });
+              }}>
+              安装内置 WinFsp
+            </Button>
+            {installMsg ? (
+              <span className={style({font: 'detail-sm', color: 'neutral-subdued'})}>{installMsg}</span>
+            ) : null}
+          </div>
+        ) : null}
+        <InlineAlert variant="informative" styles={style({width: 'full'})}>
+          <Content>
+            导出时自动挂载纯内存缓存盘（无需管理员权限），临时 EXR 帧消费后立即释放内存；随安装包自动安装，卸载程序时同步清理。可在导出页「高级」中手动调整内存上限。
+          </Content>
+        </InlineAlert>
+      </section>
+
+      <section className="settings-group">
         <h3 className={style({font: 'heading-sm'})}>环境</h3>
         <LabeledValue label="Blender" value={probe?.blender.path || '未检测到'} />
         <LabeledValue label="CLI" value={probe?.cli.path || '未检测到'} />
-        <LabeledValue label="ImDisk" value={imdiskOk ? (probe?.imdisk.path ?? '已安装') : userErrorMessage(probe?.imdisk.message ?? '请安装 ImDisk Toolkit')} />
-        <LabeledValue
-          label="内存盘"
-          value={ramOk ? `${probe?.ramdisk.letter}: ${probe?.ramdisk.label || 'DLSSRAM'}` : '未挂载'}
-        />
-        <InlineAlert variant="informative" styles={style({width: 'full'})}>
-          <Content>
-            通过{' '}
-            <Link href="https://github.com/LTRData/ImDisk" target="_blank" rel="noreferrer">ImDisk</Link>
-            {' '}自动挂载内存盘，退出时卸载。
-          </Content>
-        </InlineAlert>
         <Switch size="S" isSelected={app.cliLog} onChange={app.setCliLog} isDisabled={app.busy}>
           CLI 调试日志
         </Switch>

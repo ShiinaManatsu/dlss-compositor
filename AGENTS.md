@@ -1,107 +1,86 @@
-# AGENTS.md — DLSS Compositor v2
+# AGENTS.md — DLSS Compositor
 
-High-signal notes for future OpenCode sessions. Keep this file compact; prefer verified build/config facts over plans.
+Verified engineering notes for agents working in this repository. Keep entries factual and grounded in the current code.
 
-## Repository shape
+## Architecture & Repository Layout
 
-- `cli/src/`: C++23 Vulkan/NGX engine, `dlss_engine_lib`, and `dlss-compositor-cli.exe`.
-- `cli/resources/`: engine-side reference assets; `legacy-luts/` is archival scratch data, not the active Blender-export LUT path.
-- `app/`: Electron + React Spectrum 2 product UI — rail navigation (项目/导出/Jobs/NR 工具/设置). Pre-redesign V3 UI kept read-only under `app/ref-v3ui/` (excluded from tsconfig/vite). CLI subprocess is the backend; do not add a native in-process plugin path. Packaging: electron-builder (`npm run dist`), backend bundle assembled by `app/scripts/pack-backend.mjs`.
-- `blender-plugin/`: Blender 5.1+ extension that writes multilayer EXR input and `dlssconfig.json`.
-- `docs/dlss-refs/`: local DLSS SDK doc mirrors; cite these before changing NGX calls.
-- `docs/research/`: scratch notes worth keeping around but not treating as source-of-truth docs.
-- `docs/external/`: large third-party reference drops kept outside the active module roots.
-- `DLSS/`: NVIDIA DLSS SDK v310.9.16 submodule (headers + import libs). Initialize submodules before configuring CMake. See `docs/dlss-refs/CHANGELOG-310.9.16.md` for upgrade notes.
-- DLSS feature DLLs (310.9.16.0, from the SDK's `lib/Windows_x86_64/rel/`) ship with the app, next to the exe (DLSS Programming Guide §5.1): CMake POST_BUILD copies `resources/nvngx_dlss.dll` / `nvngx_dlssd.dll` / `nvngx_dlssg.dll`, and the release zip bundles them the same way. NGX core (`_nvngx.dll`) always comes from the NVIDIA driver — never bundle it.
-- DLSSNR (feature 18) uses a separate signed `nvngx_dlssnr.dll`, loaded by `cli/src/dlss/dlss_nr.cpp`. The local RTX 50 build uses NVIDIA's original 310.9.16.0 from Magpie v0.6.11's optional archive. `nr_model`: 0 Auto (runtime default), 1 Standard A, 2 Lightweight B (310.9.16+); 310.8 Auto selects A. Model changes recreate the feature. Keep the DLL local and gitignored; `pack-backend.mjs` packages SR/RR/FG only. `npm run dist:local-nr` explicitly embeds the DLL in a standalone local installer.
-- NGX DLSS RR has no UltraQuality slot: the OptimalSettings callback silently no-ops (success, all-zero range) for `PerfQuality_UltraQuality`, and UltraPerformance accepts only an exact 1/3 render scale. Valid RR quality slots: DLAA / Quality / Balanced / Performance. CLI dispatcher rejects `ultra_quality` for RR; the GUI RR quality picker filters to `RR_QUALITY_IDS` (dcp.ts) and the orchestrator re-checks at start(). NGX range floors are CEILed for odd sizes (1215→608) — mirror in `ngx_min_render_size` (session_config.py) and `ngxMinSize` (appState).
-- Root should stay lean: module roots, build entry files, scripts, and top-level docs only.
+- `cli/src/`: C++23 Vulkan + NVIDIA NGX engine (`dlss_engine_lib`) and `dlss-compositor-cli.exe`.
+  - Runs as a subprocess (`--rpc-stdio` JSON-RPC 2.0 with LSP `Content-Length` framing, or batch `--config` / `--self-check`). Do not add an in-process native GUI plugin.
+  - `cli/src/main_cli.cpp` owns the resident `VulkanContext` + `NgxContext` for the lifetime of `--rpc-stdio`.
+- `pipeline/`: Session-only Python scripts executed inside Blender (`blender -b <scene.blend> --python pipeline/inject.py ...`) or as CLI orchestration (`pipeline/run.py`).
+  - Never saves the user's `.blend` file. Inserts an isolated compositor File Output (`DLSS_Pipeline_V3`), configures render passes, Halton(2,3) jitter (`pipeline/jitter.py`), and OCIO LUT baking (`pipeline/lut_generator.py`), and writes EXRs + `dlssconfig.json` to the cache/RAM disk.
+  - There is no Blender addon/extension to install; `blender-plugin/` has been removed.
+- `app/`: Tauri 2 (Rust backend in `app/src-tauri/`) + React Spectrum 2 (`@react-spectrum/s2`, frontend in `app/src/`) desktop GUI.
+  - Rail navigation (`app/src/Rail.tsx`): `项目` / `导出` / `Jobs` / `NR / FG` / `设置`.
+  - Frontend bridge (`app/src/tauriBridge.ts`) exposes `window.dlss.*` over Tauri `invoke` / `listen`.
+  - Packaging: `npm run dist` (NSIS installer; bundles `resources/nvngx_dlssnr.dll` automatically when present, plus `resources/winfsp.msi` and `dlss-memfs.exe` under `backend/redist/`) and `npm run dist:no-nr` (excludes NR DLL for public builds). `app/src-tauri/nsis/hooks.nsh` silently installs WinFsp 2.1 on install (if not already present) and uninstalls it cleanly on uninstall (only when installed by our installer). Backend bundle is staged by `app/scripts/pack-backend.mjs` into `app/pack/backend/`, bundled by Tauri into `backend/`, and copied to `build/release/` by `app/scripts/collect-release.mjs` (gitignored; do not commit).
+  - `app/ref-v3ui/` holds 4 read-only pre-redesign UI reference files (excluded from `tsconfig.json` and Vite).
+- `DLSS/`: NVIDIA DLSS SDK `v310.9.16` submodule (headers + import libs + release DLLs under `lib/Windows_x86_64/rel/`).
+- `resources/`: gitignored local runtime artifacts (`nvngx_dlss.dll`, `nvngx_dlssd.dll`, `nvngx_dlssg.dll`, optional `nvngx_dlssnr.dll`, plus `winfsp.msi` for automatic RAM cache mounting; `dlss-memfs.exe` is built from `cli/src/memfs/dlss_memfs.cpp`).
+  - Feature DLLs ship next to `dlss-compositor-cli.exe` (DLSS Programming Guide §5.1); CMake `POST_BUILD` and `pack-backend.mjs` prefer `resources/` (falling back to `DLSS/lib/Windows_x86_64/rel/` for SR/RR/FG) and also copy `resources/nvngx_dlssnr.dll` when present (unless `--without-nr`). Never bundle NGX core (`_nvngx.dll`) — it comes from the NVIDIA driver.
+- `docs/dlss-refs/`: local DLSS SDK doc mirrors and `CHANGELOG-310.9.16.md`; cite section numbers before changing NGX calls.
+- `docs/research/`: dated investigation notes (not source-of-truth specs).
+- `docs/external/`: gitignored third-party reference drops.
+- `cli/resources/legacy-luts/`: archival scratch LUT binaries, not the active OCIO `.cube` path.
 
-## Build and verification flow
+## Build & Verification
 
-- Requirements: Windows + MSVC, CMake 3.25+ for presets, `VCPKG_ROOT`, Node.js + npm (for `app/`), DLSS submodule/LFS files, and either Vulkan SDK `glslc` or vcpkg `glslang[tools]`.
-- CMake presets use Ninja Multi-Config and vcpkg triplet `x64-windows-static-md`.
-- The maintainer removed all automated test suites (native, Python, UI, smoke, end-to-end, and benchmarks). Do not add or restore tests unless explicitly requested. Verify changes with builds and task-specific manual runtime inspection.
+- **Toolchain**: Windows x64 + MSVC (C++23, `/W4 /WX`), CMake 3.25+, Ninja Multi-Config, `VCPKG_ROOT` (triplet `x64-windows-static-md`), Git LFS, Vulkan SDK `glslc` (or vcpkg `glslang[tools]`), Rust stable (1.94+, for Tauri 2), and Node.js 22.12+ with npm.
+- **No automated test suites**: The maintainer removed all automated tests. Do not add or restore test suites unless explicitly requested. Verify changes with builds and targeted manual runtime inspection.
 
 ```powershell
-# Normal local configure/build. Without -B, preset output is build/x64-windows-msvc-release.
+# Native CLI build (outputs to build/x64-windows-msvc-release/Release/)
+git submodule update --init --recursive
+git lfs pull
 cmake --preset x64-windows-msvc-release
 cmake --build --preset x64-windows-msvc-release --parallel
 
-# CI-style equivalent writes to build/ instead.
-git submodule update --init --recursive
-git lfs pull
-cmake -B build --preset x64-windows-msvc-release -DDLSS_SDK_ROOT=DLSS
-cmake --build build --config Release --parallel
-
-# Focused native builds used during iteration.
+# Focused native targets
 cmake --build build/x64-windows-msvc-release --config Release --target dlss-compositor-cli
 cmake --build build/x64-windows-msvc-release --config Release --target dlss_engine_lib
 
-# If plain cmake/MSVC env is missing, run inside vcvars64 or use VS bundled CMake:
-cmd /c 'call "C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat" >nul && "C:\Program Files\Microsoft Visual Studio\18\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" --build "F:\Projects\GitRepos\dlss-compositor\build\x64-windows-msvc-release" --config Release --target dlss-compositor-cli'
-```
-
-```powershell
-# Electron GUI (app/)
+# Tauri 2 Desktop GUI (app/)
 cd app
 npm install
-npm run build        # tsc --noEmit + vite build + esbuild main bundle
-
-# Dev loop (vite :5173 + electron attach)
-npm run dev
+npm run build   # tsc --noEmit + vite build + cargo check
+npm run dev     # Vite dev server + Tauri 2 window
 ```
 
-- ProRes packets must carry per-frame durations: `prores_writer.cpp` stamps `packet->duration = 1` (codec time_base) because the encoders don't propagate `AVFrame.duration` — without it the mov's stream duration ends at the last PTS and avformat derives a bogus `avg_frame_rate`, which breaks `VideoReader`'s CFR index math ("skipped past frame N"). VideoReader prefers `r_frame_rate` when `avg_frame_rate` disagrees by >1% as defense against foreign files.
-- `sws_setColorspaceDetails` takes 16.16 fixed-point contrast/saturation: neutral is `1 << 16`, and `0` zeroes the image (every decoded frame comes out black). `VideoReader::readFrameRgba8` was shipped with `0, 0, 0` once and the NR tool previewed/exported pure black for weeks. Inspect decoded content when validating video output; file byte counts do not establish correct pixels.
-- `nr_buffer_dir` holds `dlssnrbuffer.mkv` (FFV1 gray16 panels: MV.x, MV.y, NDC depth) and the GUI's `dlssconfig.json`. Motion is rounded to 1/32 px; FP16 depth is unchanged. NR/FG still reads legacy `dlssnrbuffer_*.exr`. FG must be off while exporting the guide video. Rolling jobs write one guide video in frame order.
+- `build/release/` holds packaged deliverables; other subdirectories under `build/` are disposable build caches. After cleaning `build/`, rebuild the native Release preset before running `pack-backend.mjs` / `npm run dist`.
+- `dlss-compositor-cli.exe --self-check` initializes Vulkan and NGX and logs SR/FG/RR availability + DLL versions. In Release builds (`NDEBUG`), default CLI log level is `off`, so set `$env:DLSS_COMPOSITOR_LOG = "info"` (or `"debug"`) when inspecting CLI output directly.
 
-- `dlss-compositor-cli --self-check` is not yet a real capability probe; trust `NgxContext`/status logs and manual runtime inspection instead.
-- Stage 3 (`pipeline/run.py`) talks to the CLI over `--rpc-stdio` JSON-RPC. That path is verified.
-- Rolling parallel render (`app/electron/rollingRender.ts`) assigns windows to persistent Blender producers. Each producer atomically publishes complete EXRs to a shared folder. One CLI consumes and deletes frames in order, keeping one NGX history and one muxer for the full timeline. Reserve uncompressed float32 passes at actual render size plus `max(1 GiB, 2 frames)` of headroom: 8 GiB at 200 MiB/frame allows 35 outstanding frames, or windows of up to 17 with two workers. Bake stateful simulations before using multiple workers. SR Beauty + Guides stays on the original path.
-- For clangd, generate or expose `compile_commands.json`; otherwise diagnostics miss MSVC/vcpkg include paths and C++23 flags.
+## DLSS, Vulkan & Pipeline Invariants
 
-## DLSS / Vulkan invariants
+- **NGX citations**: Every `NVSDK_NGX_*` API call must keep a nearby `// DLSS §...` comment referencing `docs/dlss-refs/` or `DLSS/doc/`.
+- **Stdout isolation**: `stdout` of `dlss-compositor-cli` is strictly reserved for JSON-RPC `Content-Length` frames. All diagnostics go through `spdlog` (`LOG_*`) to `stderr` and the rotating log file. Never write to `stdout` (`std::cout`, `printf`, `fprintf(stdout, ...)`) outside the RPC transport.
+- **No per-frame GPU image allocation**: Reuse GPU textures via `TexturePool::acquire/release`; per-frame `vkCreateImage` is a regression.
+- **Motion vectors**: Pixel-space `curr -> prev`. Blender mapping in `cli/src/shaders/mv_blender_to_dlss.comp` is `DLSS_MV = (Blender.X, -Blender.Y)` — do not whole-vector negate. Keep SR/RR `InMVScaleX/Y = 1.0f`; FG `mvecScale` normalizes pixel-unit MVs by the motion-vector resource dimensions (`1.0f / width`, `1.0f / height`).
+- **Temporal reset**: Set `InReset` only on the first frame, frame gaps, or camera cuts — never unconditionally every frame.
+- **Color domain**: SR/RR consume scene-linear color before tonemap. FG and NR consume display-ready color after tonemap/EOTF (EXR is rejected for NR/FG tool input/output).
+- **RR quality slots**: NGX DLSS RR has no `UltraQuality` slot (OptimalSettings silently returns zeros) and `UltraPerformance` accepts only exact 1/3 scale. Valid RR slots are `DLAA` / `Quality` / `Balanced` / `Performance`, enforced in `cli/src/rpc/dispatcher.cpp`, `app/src/dcp.ts` (`RR_QUALITY_IDS`), and `app/src-tauri/src/orchestrator.rs`. Odd-dimension NGX floors are CEILed (`ngx_min_render_size` in `pipeline/session_config.py`, `ngxMinSize` in `app/src/appState.tsx`).
+- **DLSSNR (feature 18)**: Loaded directly from `nvngx_dlssnr.dll` next to the CLI exe by `cli/src/dlss/dlss_nr.cpp`. `nr_model`: `0` Auto, `1` Standard (A), `2` Lightweight (B, requires 310.9.16+; on 310.8 Auto selects A). Model changes recreate the feature. Keep `nvngx_dlssnr.dll` gitignored in `resources/`; `pack-backend.mjs` bundles it automatically when present (`--without-nr` / `npm run dist:no-nr` omits it).
+- **RPC exclusivity**: Pipeline jobs and NR tool sessions are mutually exclusive in `RpcDispatcher` (`stop` cancels whichever is active).
+- **Guide buffers**:
+  - `nr_buffer_dir` holds `dlssnrbuffer.mkv` (FFV1 `gray16` panels: MV.x, MV.y quantized to 1/32 px, FP16 NDC depth bit-exact) plus `dlssconfig.json`. `NrBufferReader` also supports legacy `dlssnrbuffer_*.exr`. FG must be disabled when exporting the guide video.
+  - Debug guide dumps are gated by `DLSS_COMPOSITOR_DUMP_GUIDES=1`.
+- **WinFsp RAM cache & rolling parallel render** (`app/src-tauri/src/winfsp.rs`, `app/src-tauri/src/rolling_render.rs`, `cli/src/memfs/dlss_memfs.cpp`, `app/src/ramWindows.ts`): Each export dynamically mounts a zero-UAC WinFsp in-memory drive (`dlss-memfs.exe`, custom 4 MiB-paged RAM filesystem) and unmounts it when finished (no user-selectable cache directory). Default RAM cache cap is 10% of physical RAM (user-overridable per project in `导出`); backpressure checks both cache directory usage against the cap and live available physical RAM (`GlobalMemoryStatusEx`) minus an OS reserve so segmented renders never OOM. Multiple persistent Blender workers render windows and atomically publish EXRs into the RAM drive; a single CLI consumes and deletes frames in order so NGX history and video muxing stay contiguous. Stateful simulations must be baked before using multiple workers.
 
-- Every `NVSDK_NGX_*` API call needs a nearby `// DLSS §...` citation comment. Use `docs/dlss-refs/` for section numbers.
-- stdout is reserved for JSON-RPC `Content-Length` frames. Diagnostics go through `spdlog` to stderr + rotating log files. Do not add `std::cout`, `printf`, or `fprintf(stdout, ...)` in `cli/src/` except the RPC transport itself.
-- Do not allocate GPU images per frame. Use `TexturePool::acquire/release`; per-frame `vkCreateImage` is a regression.
-- Motion vectors are pixel-space curr→prev. Keep SR `InMVScaleX/Y = 1.0`; FG `mvecScale` follows the DLSSG SDK header and normalizes pixel-unit MVs by the motion-vector resource size.
-- Current Blender MV mapping is `DLSS_MV = (Blender.X, -Blender.Y)`. Do not whole-vector negate.
-- `InReset` is only for first frame, frame gaps, or camera cuts; never set it every frame.
-- SR input is scene-linear before tonemap. FG input is display-ready after tonemap/EOTF.
-- NR tool sessions and pipeline jobs are mutually exclusive by design (dispatcher rejects nrtool_open/preview during a job and start_job during an NR export); `stop` cancels whichever is running. NR consumes display-ready color only — scene-linear EXR is rejected as a color source.
-- Guide-buffer dumps are gated by `DLSS_COMPOSITOR_DUMP_GUIDES=1` and write under the output dir.
+## Video, Color, Schema & Preview Gotchas
 
-## Output formats and schema
+- **Premiere Pro MOV compatibility**: `cli/src/io/prores_writer.cpp` must keep `+write_colr+frag_keyframe+hybrid_fragmented` so interrupted renders remain recoverable while finalized MOVs are standard non-fragmented files.
+- **ProRes packet duration**: `prores_writer.cpp` stamps `packet->duration = 1` (in codec `time_base`) when the encoder leaves it `<= 0`; without it, avformat derives a bogus `avg_frame_rate` and breaks `VideoReader`'s CFR frame seeking. `VideoReader` defends by checking `r_frame_rate` against `avg_frame_rate`.
+- **libswscale fixed-point trap**: `sws_setColorspaceDetails` uses 16.16 fixed-point for contrast and saturation — neutral is `1 << 16`, **not** `0` (passing `0` outputs solid black). Always inspect decoded pixels when validating video changes.
+- **Output formats**:
+  - Blender export (`app/src/dcp.ts`): `prores_422hq` (MOV), `exr` (scene-linear), `png_16` (SDR only; HDR + PNG16 is rejected).
+  - NR / FG tool (`app/src/pages/NrToolPage.tsx`, `cli/src/pipeline/nr_tool_session.cpp`): `prores_422hq` (MOV), `h265_hevc` (NVENC MP4), `png_16`.
+  - Video outputs (`ProRes422HQ`, `H265Mp4`) go through `ProResWriter`, not the per-frame `EncoderRegistry` (`ExrLinear`, `Png16`). SDR with a Blender display LUT preserves `Display P3` / `Rec.2020` / `Rec.1886` tags (Rec.2020 uses BT.2020 non-constant YUV matrix); HDR uses HDR10/PQ + BT.2020. Other codecs in `OutputFormat` remain unimplemented and must not be exposed.
+- **Preview color conversion**: WebView2 preview targets sRGB. `cli/src/shaders/preview_display.comp` applies display transfer/gamut conversion (e.g., Rec.2020 / Display P3 -> sRGB) in the final preview pass only, leaving export pixels untouched.
+- **Schema single source**: `cli/src/core/dlssconfig.schema.json` is the single schema source; do not duplicate it into `app/`.
+- **Logging paths**: Packaged Tauri app writes logs to `app_data_dir()/logs`; dev runs write to `build/stage4-out`. Native C++ writes `dlss-compositor-cli.log` to `DLSS_COMPOSITOR_LOG_DIR` (default `<cli-exe-dir>/logs/`). Rust orchestrator sets `DLSS_COMPOSITOR_LOG=info` when CLI logging is enabled and unset.
 
-- Implemented outputs today: EXR scene-linear and PNG16 for LDR. HDR + PNG is rejected.
-- ProRes 422 HQ is implemented as a sequence-level MOV muxer via `ProResWriter`; it is intentionally not registered in the per-frame `EncoderRegistry`. SDR video with a Blender display LUT preserves Display P3 or Rec.2020 primaries when configured; Rec.2020 uses the BT.2020 non-constant YUV matrix. Other SDR paths use BT.709. HDR uses HDR10/PQ + BT.2020 tagging for display-ready review/export. DNxHR/H264/H265/AV1/AVIF/JPEG/WebP and ProRes 4444 remain placeholders and must not be exposed.
-- `cli/src/core/dlssconfig.schema.json` is the single schema source; do not copy it into `app/` or `blender-plugin/`.
-- GUI template text is stored extensionless (`frame_####`); selected output format appends/replaces `.png` or `.exr` when launching the task.
+## Blender Session Injection Gotchas (`pipeline/inject.py`)
 
-## GUI/runtime/logging gotchas
-
-- Native plugin owns a resident `VulkanContext` + `NgxContext`; `checkReady`, `getStatus`, and `startTask` should reuse that runtime. Avoid one-off NGX status probes.
-- GUI/native logs go beside the GUI exe under `logs/`; native C++ honors `DLSS_COMPOSITOR_LOG_DIR`. Debug runner sets `DLSS_COMPOSITOR_LOG=debug` and `DLSS_COMPOSITOR_GUI_LOG=1` if missing.
-- Write release artifacts directly to `build/release/`, without per-version output folders. The directory is ignored; do not commit `build/release/` or repo-root release zips.
-
-## Blender extension gotchas
-
-- Blender compositor API names matter:
-  - Blender 5.3+ uses `scene.compositor_effects`: add a separate pass-through effect for File Output. `scene.compositing_node_group` is the older API; in 5.3 it resolves only the active effect.
-  - `scene.render.use_compositing`, not `scene.use_nodes`.
-  - File Output uses `directory`, `file_name`, and `file_output_items`; create items with socket types like `"FLOAT"`.
-  - File Output format is `OPEN_EXR_MULTILAYER`.
-  - Runtime wants `view_transform = "Raw"` even when stubs imply `"NONE"`.
-- Cycles 5.3 needs both `denoising_store_passes` and `denoising_store_motion_passes` for the RR guide set. Motion blur suppresses the denoising motion passes. The EXR reader must check parts after the mandatory albedo/normal/roughness parts for reflection motion.
-- All `bpy.app.handlers.*` callbacks must have `@bpy.app.handlers.persistent` or Blender drops them on file load.
-- If adding bundled Blender wheels, list `wheels = [...]` before any `[section]` in `blender_manifest.toml`; Blender 5.1 uses Python 3.13 (`cp313`) for native wheels.
-
-## False claims to avoid
-
-- GUI is Electron + React Spectrum 2 (`app/`): rail nav (项目/导出/Jobs/NR / FG/设置), breadcrumb title bar with route-history Back and theme utility; 导出/停止 in the title bar, progress overlays the preview. The rail uses React Aria Links + S2 macros and Provider routing (not ToggleButtonGroup or internal-slot overrides). Workbench inspectors move to an S2 Dialog below 920px content width / 420px height, retaining controlled edits. Shell gutters/padding come from macro variables (16/20). Product CJK fallback and dev selector processing live in `app/scripts/vite-s2-*.ts`; revalidate on S2 upgrades. See `docs/research/gui-s2-review-2026-09-30.md`. `app/ref-v3ui/` is the retired V3 shell kept for reference only.
-- Not DX12 output: v2 is Vulkan only.
-- Not NIS: SR is DLSS only.
-- Not general video export yet: ProRes 422 HQ is the only implemented video muxer; ProRes 4444 and other video codecs are not. The NR tool exports ProRes 422 HQ / H.265 / PNG16 only.
-- FG does not “clamp HDR to 10 nits”; current HDR transport is scene-linear -> display-ready for FG, then inverse for EXR output.
+- **Blender 5.3+ compositor stack**: Use `scene.compositor_effects` (adding a separate pass-through effect for File Output) when present; fall back to `scene.compositing_node_group` on Blender 5.1/5.2. Enable compositing via `scene.render.use_compositing = True` (not `scene.use_nodes`).
+- **File Output configuration**: Format `OPEN_EXR_MULTILAYER`, `view_transform = "Raw"`, items created via `file_output_items` with `VECTOR` sockets explicitly set to `vector_socket_dimensions = 4`.
+- **Cycles RR passes**: Enable both `denoising_store_passes` and `denoising_store_motion_passes` (Blender 5.3+) for full RR guides; keep Cycles render denoising off in RR mode (`use_denoising = False`) since RR is the denoiser. Motion blur suppresses Cycles' denoising motion passes.
+- **GUI & S2 notes**: `app/src/shell/ShellNavigation.tsx` uses React Aria Links + S2 macros and Provider routing (not `ToggleButtonGroup`). Product CJK font fallback and dev selector processing live in `app/scripts/vite-s2-fonts.ts` and `app/scripts/vite-s2-css.ts` — revalidate on `@react-spectrum/s2` upgrades.

@@ -1,27 +1,22 @@
-# app — pipeline-v3 Electron 壳
+# app — Tauri 2 + React Spectrum 2 Desktop GUI
 
-Spectrum 2 深色壳，接到 Stage 2/3。不走 Flutter，不走 in-process plugin。
+Desktop shell for DLSS Compositor (`app/src/` React Spectrum 2 frontend, `app/src-tauri/` Rust backend). Communicates with `dlss-compositor-cli --rpc-stdio` over JSON-RPC and spawns `blender -b --python pipeline/inject.py` directly (no Blender addon, no native in-process plugin).
 
-冷启动进最近 `.dcp` 第一屏（`CardView` / 空状态 `IllustratedMessage`）。工程是 blend 旁的 JSON `.dcp`：模式、覆盖、导出、文件名模板、分隔条。自定义标题栏（无系统边框）。覆盖项默认不打勾；打勾才把该字段写进 inject。非 Cycles 时 RR 禁用。RR 的 Denoise 行只读（RR 自己降噪，已关 Cycles Denoise）。
+## Structure
 
-导出按钮会：
+- Navigation (`src/Rail.tsx`): `项目` / `导出` / `Jobs` / `NR / FG` / `设置`.
+- Bridge (`src/tauriBridge.ts`): exposes `window.dlss.*` over Tauri 2 `invoke` / `listen`.
+- Project files: `.dcp` JSON files storing scene overrides, DLSS/FG/export settings, filename template (`{job}_{mode}_v{version}`), and job history.
+- Cache: automatic on-demand WinFsp in-memory RAM drive (`src-tauri/src/winfsp.rs`, `dlss-memfs.exe`), mounted per export and freed automatically on exit. Default budget is 10% of physical RAM (overridable in `导出`), guarded by live available RAM for rolling parallel rendering (`src-tauri/src/rolling_render.rs`). The NSIS installer silently installs WinFsp 2.1 when absent and uninstalls it cleanly on uninstall.
+- NR / FG tool (`src/pages/NrToolPage.tsx`): standalone post-processing for SDR video or PNG16 sequences with optional guide buffers (`dlssnrbuffer.mkv` or legacy `dlssnrbuffer_*.exr`).
 
-1. `ramdisk.discover()` 现有 `DLSSRAM`（默认 `R:`），**不建盘、不卸盘**
-2. spawn `dlss-compositor-cli --rpc-stdio`
-3. RPC `start_job` / 轮询 `progress` / `preview_frame`
-4. spawn `blender -b --python pipeline/inject.py`
-
-ImDisk 未装时高级面板写 `请安装 ImDisk Toolkit`，不会假装已装。NR 禁用。
+## Commands
 
 ```powershell
 cd app
 npm install
-npm run dev
-```
-
-生产：
-
-```powershell
-npm run build
-npx electron .
+npm run dev        # Vite dev server + Tauri 2 window
+npm run build      # tsc --noEmit + vite build + cargo check
+npm run dist       # NSIS installer -> ../build/release/ (bundles resources/nvngx_dlssnr.dll if present)
+npm run dist:no-nr # NSIS installer excluding nvngx_dlssnr.dll
 ```

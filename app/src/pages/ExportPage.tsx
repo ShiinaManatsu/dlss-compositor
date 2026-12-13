@@ -6,12 +6,11 @@ import {Disclosure, DisclosurePanel, DisclosureTitle} from '@react-spectrum/s2/D
 import {Workbench} from '../Workbench';
 import {NumberField} from '@react-spectrum/s2/NumberField';
 import {Picker, PickerItem} from '@react-spectrum/s2/Picker';
-import {ProgressBar} from '@react-spectrum/s2/ProgressBar';
 import {Switch} from '@react-spectrum/s2/Switch';
 import {TextField} from '@react-spectrum/s2/TextField';
+import {GlowProgressBar} from '../components/GlowProgressBar';
 import FolderOpen from '@react-spectrum/s2/icons/FolderOpen';
-import Refresh from '@react-spectrum/s2/icons/Refresh';
-import {useApp, engineLabel} from '../appState';
+import {useApp, engineLabel, type ExportSegment} from '../appState';
 import {
   FG_OPTIONS,
   OUTPUT_FORMATS,
@@ -22,45 +21,263 @@ import {
   cyclesDeviceMeta,
   formatLabel,
 } from '../dcp';
+import {style} from '@react-spectrum/s2/style' with {type: 'macro'};
 
-type ProgressCell = {
-  key: string;
-  label: string;
-  /** 0..1；indeterminate 时忽略。 */
-  frac: number;
-  indeterminate: boolean;
+function formatGb(bytes: number): string {
+  const gb = bytes / (1024 ** 3);
+  return gb >= 100 ? `${Math.round(gb)} GB` : `${gb.toFixed(1)} GB`;
+}
+
+const MAX_INLINE_SEGMENTS = 18;
+const WINDOW_DONE_TAIL = 3;
+const WINDOW_PENDING_HEAD = 4;
+const MAX_ACTIVE_SPAN = 10;
+
+type SegmentWindow = {
+  windowed: boolean;
+  doneCount: number;
+  totalCount: number;
+  activeSegments: ExportSegment[];
+  hiddenBeforeDone: number;
+  hiddenBeforeOther: number;
+  visible: ExportSegment[];
+  hiddenAfter: number;
 };
 
-/** 导出相机数据 → 渲染 → 视频收尾。 */
-function progressCells(opts: {
+function computeSegmentWindow(segments: ExportSegment[]): SegmentWindow {
+  const totalCount = segments.length;
+  const doneCount = segments.filter((s) => s.status === 'done').length;
+  const activeSegments = segments.filter((s) => s.status === 'active');
+
+  if (totalCount <= MAX_INLINE_SEGMENTS) {
+    return {
+      windowed: false,
+      doneCount,
+      totalCount,
+      activeSegments,
+      hiddenBeforeDone: 0,
+      hiddenBeforeOther: 0,
+      visible: segments,
+      hiddenAfter: 0,
+    };
+  }
+
+  let focusStart = segments.findIndex((s) => s.status === 'active');
+  let focusEnd = -1;
+  for (let i = totalCount - 1; i >= 0; i--) {
+    if (segments[i].status === 'active') {
+      focusEnd = i;
+      break;
+    }
+  }
+  if (focusStart < 0) {
+    const firstPending = segments.findIndex((s) => s.status !== 'done');
+    focusStart = firstPending >= 0 ? firstPending : Math.max(0, totalCount - 1);
+    focusEnd = focusStart;
+  }
+  if (focusEnd - focusStart + 1 > MAX_ACTIVE_SPAN) {
+    focusEnd = focusStart + MAX_ACTIVE_SPAN - 1;
+  }
+
+  const winStart = Math.max(0, focusStart - WINDOW_DONE_TAIL);
+  const winEnd = Math.min(totalCount - 1, focusEnd + WINDOW_PENDING_HEAD);
+
+  let hiddenBeforeDone = 0;
+  let hiddenBeforeOther = 0;
+  for (let i = 0; i < winStart; i++) {
+    if (segments[i].status === 'done') hiddenBeforeDone++;
+    else hiddenBeforeOther++;
+  }
+
+  return {
+    windowed: true,
+    doneCount,
+    totalCount,
+    activeSegments,
+    hiddenBeforeDone,
+    hiddenBeforeOther,
+    visible: segments.slice(winStart, winEnd + 1),
+    hiddenAfter: Math.max(0, totalCount - 1 - winEnd),
+  };
+}
+
+function StageProgressBar({
+  exportPhase,
+  prepareRatio,
+  playhead,
+  progressPercent,
+  segments,
+  etaText,
+  message,
+}: {
   exportPhase: 'prepare' | 'render' | 'finalize' | null;
   prepareRatio: number;
   playhead: number;
-  isVideo: boolean;
-}): ProgressCell[] {
-  const {exportPhase, prepareRatio, playhead, isVideo} = opts;
-  const cells: ProgressCell[] = [
-    {
-      key: 'prepare',
-      label: '导出相机数据',
-      frac: exportPhase === 'prepare' ? prepareRatio : 1,
-      // Bake 进度事件到达前没有可量化的准备进度 — 转圈而不是钉死的 0%。
-      indeterminate: exportPhase === 'prepare' && prepareRatio <= 0,
-    }
-  ];
-  cells.push({key: 'render', label: '渲染', frac: playhead, indeterminate: false});
-  if (isVideo) {
-    cells.push({
-      key: 'finalize',
-      label: '写视频',
-      frac: 0,
-      indeterminate: exportPhase === 'finalize',
-    });
-  }
-  return cells;
+  progressPercent: number;
+  segments: ExportSegment[];
+  etaText: string | null;
+  message: string;
+}) {
+  const preparing = exportPhase === 'prepare';
+  const finalizing = exportPhase === 'finalize';
+  const preparePct = Math.round(Math.min(1, Math.max(0, prepareRatio)) * 100);
+  const prepareIndeterminate = preparing && prepareRatio <= 0;
+  const hasSegments = !preparing && segments.length > 1;
+  const segWin = hasSegments ? computeSegmentWindow(segments) : null;
+  const allSegmentsDone = Boolean(segWin && segWin.doneCount >= segWin.totalCount);
+  const donePct = segWin ? (segWin.doneCount / Math.max(1, segWin.totalCount)) * 100 : 0;
+  const activeFracPct = segWin
+    ? (segWin.activeSegments.reduce(
+        (acc, seg) => acc + Math.min(seg.total, seg.done) / Math.max(1, seg.total),
+        0,
+      ) /
+        Math.max(1, segWin.totalCount)) *
+      100
+    : 0;
+  const activeBandPct = segWin
+    ? Math.max(activeFracPct, (segWin.activeSegments.length / Math.max(1, segWin.totalCount)) * 100)
+    : 0;
+
+  return (
+    <div className="stagebar-wrap" aria-label="导出进度">
+      <div className={`stagebar-meta ${style({font: 'detail-sm', color: 'neutral-subdued'})}`}>
+        <div className="stagebar-meta-left">
+          <span className="stagebar-msg">{message || (preparing ? '导出相机数据' : '渲染中')}</span>
+          {segWin ? (
+            <span className="stage-count-pill" title={`已完成 ${segWin.doneCount} / 共 ${segWin.totalCount} 段`}>
+              <span className={`stage-count-dot${allSegmentsDone ? ' is-done' : ''}`} aria-hidden="true" />
+              {segWin.doneCount} / {segWin.totalCount} 段
+            </span>
+          ) : null}
+          {segWin && !finalizing && segWin.activeSegments.length > 0 ? (
+            <div className="stage-worker-chips" aria-label="当前分段进度">
+              {segWin.activeSegments.slice(0, 4).map((seg) => {
+                const segPct = Math.round((Math.min(seg.total, seg.done) / Math.max(1, seg.total)) * 100);
+                return (
+                  <span
+                    key={seg.index}
+                    className="stage-worker-chip"
+                    title={`分段 #${seg.index + 1} · 第 ${seg.start}–${seg.end} 帧 (${seg.done}/${seg.total})`}>
+                    #{seg.index + 1} · {seg.done}/{seg.total} ({segPct}%)
+                  </span>
+                );
+              })}
+              {segWin.activeSegments.length > 4 ? (
+                <span className="stage-worker-chip">+{segWin.activeSegments.length - 4}</span>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+        {etaText ? <span className="stagebar-eta">{etaText}</span> : null}
+      </div>
+      <div className="stagebar">
+        {/* Stage 1: 导出相机 / 恢复配置 */}
+        <div className={`stage-item${preparing ? ' is-active' : ' is-done'}`}>
+          <span className="stage-label">{message.includes('恢复') ? '恢复配置' : '导出相机'}</span>
+          {preparing ? (
+            <>
+              <div className="stage-track" role="progressbar" aria-label="导出相机" aria-valuenow={preparePct} aria-valuemin={0} aria-valuemax={100}>
+                <div
+                  className={`stage-fill${prepareIndeterminate ? ' is-indeterminate' : ''}`}
+                  style={prepareIndeterminate ? undefined : {width: `${preparePct}%`}}
+                />
+              </div>
+              {!prepareIndeterminate ? <span className="stage-pct">{preparePct}%</span> : null}
+            </>
+          ) : (
+            <span className="stage-check" aria-label="已完成">✓</span>
+          )}
+        </div>
+
+        {/* Stage 2: 渲染（单段进度条或弹性聚焦分段轨道） */}
+        <div className={`stage-item${preparing ? ' is-pending' : ' is-active'}`}>
+          <span className="stage-label">渲染</span>
+          {preparing ? (
+            <span className="stage-dot" aria-hidden="true" />
+          ) : segWin && !finalizing && !allSegmentsDone ? (
+            <>
+              <div className="stage-segments" aria-label="分段渲染进度">
+                {segWin.hiddenBeforeDone + segWin.hiddenBeforeOther > 0 ? (
+                  <span
+                    className={`stage-overflow-pill${segWin.hiddenBeforeOther === 0 ? ' is-done' : ''}`}
+                    title={`前面已完成 ${segWin.hiddenBeforeDone} 段`}>
+                    {segWin.hiddenBeforeDone}✓
+                  </span>
+                ) : null}
+                {segWin.visible.map((seg, i) => {
+                  const segPct = Math.round((Math.min(seg.total, seg.done) / Math.max(1, seg.total)) * 100);
+                  const cls =
+                    seg.status === 'active'
+                      ? ' is-active'
+                      : seg.status === 'done'
+                        ? ' is-done'
+                        : '';
+                  // Edge dots gently fade toward the overflow pills to convey a sliding rail.
+                  let edgeOpacity: number | undefined;
+                  if (segWin.windowed && seg.status !== 'active') {
+                    if (segWin.hiddenBeforeDone + segWin.hiddenBeforeOther > 0 && i < WINDOW_DONE_TAIL) {
+                      edgeOpacity = [0.42, 0.68, 0.9][i] ?? 1;
+                    } else if (segWin.hiddenAfter > 0 && i >= segWin.visible.length - WINDOW_PENDING_HEAD) {
+                      const fromEnd = segWin.visible.length - 1 - i;
+                      edgeOpacity = [0.3, 0.5, 0.72, 0.9][fromEnd] ?? 1;
+                    }
+                  }
+                  return (
+                    <div
+                      key={seg.index}
+                      className={`stage-seg${cls}`}
+                      style={edgeOpacity != null ? {opacity: edgeOpacity} : undefined}
+                      title={`分段 #${seg.index + 1} · 第 ${seg.start}–${seg.end} 帧 (${seg.done}/${seg.total})`}
+                      role="progressbar"
+                      aria-label={`分段 ${seg.index + 1}`}
+                      aria-valuenow={segPct}
+                      aria-valuemin={0}
+                      aria-valuemax={100}>
+                      {seg.status === 'active' ? (
+                        <div className="stage-seg-fill" style={{width: `${Math.max(6, segPct)}%`}} />
+                      ) : null}
+                    </div>
+                  );
+                })}
+                {segWin.hiddenAfter > 0 ? (
+                  <span className="stage-overflow-pill is-pending" title={`后续还有 ${segWin.hiddenAfter} 段待渲染`}>
+                    +{segWin.hiddenAfter}
+                  </span>
+                ) : null}
+              </div>
+              <span className="stage-pct">{progressPercent}%</span>
+            </>
+          ) : (
+            <>
+              <div className="stage-track" role="progressbar" aria-label="渲染" aria-valuenow={progressPercent} aria-valuemin={0} aria-valuemax={100}>
+                <div
+                  className={`stage-fill${finalizing ? ' is-indeterminate' : ''}`}
+                  style={finalizing ? undefined : {width: `${Math.round(playhead * 100)}%`}}
+                />
+              </div>
+              <span className="stage-pct">{progressPercent}%</span>
+            </>
+          )}
+        </div>
+      </div>
+      {segWin && segWin.windowed && !finalizing ? (
+        <div
+          className="stage-macro-track"
+          aria-hidden="true"
+          title={`总分段进度：已完成 ${segWin.doneCount} / ${segWin.totalCount} 段`}>
+          <div className="stage-macro-done" style={{width: `${Math.min(100, donePct)}%`}} />
+          <div
+            className="stage-macro-active"
+            style={{
+              left: `${Math.min(100, donePct)}%`,
+              width: `${Math.min(100 - Math.min(100, donePct), Math.max(1.5, activeBandPct))}%`,
+            }}
+          />
+        </div>
+      ) : null}
+    </div>
+  );
 }
-import {userErrorMessage} from '../errors';
-import {style} from '@react-spectrum/s2/style' with {type: 'macro'};
 
 function SettingsSection({
   title,
@@ -167,13 +384,14 @@ export function ExportPage() {
     setDenoiser,
     windowSize,
     setWindowSize,
-    useRamdisk,
-    setUseRamdisk,
-    ramdiskGb,
-    setRamdiskGb,
-    cachePath,
-    setCachePath,
-    elevated,
+    cacheLimitGb,
+    setCacheLimitGb,
+    defaultCacheGb,
+    maxCacheGb,
+    effectiveCacheLimitGb,
+    winfspOk,
+    exportSegments,
+    probe,
     nativeResBuffers,
     setNativeResBuffers,
     nativeResEnabled,
@@ -181,6 +399,8 @@ export function ExportPage() {
     setNrBuffer,
     perfPersistent,
     setPerfPersistent,
+    perfHourlyRecycle,
+    setPerfHourlyRecycle,
     perfCameraCull,
     setPerfCameraCull,
     perfCameraCullMarginOverride,
@@ -212,6 +432,7 @@ export function ExportPage() {
     filenameTemplate,
     setFilenameTemplate,
     outputVersion,
+    status,
     busy,
     message,
     error,
@@ -225,29 +446,20 @@ export function ExportPage() {
     etaText,
     registerPreviewCanvas,
     previewAvailable,
-    ngxWarning,
-    probe,
-    refreshProbe
+    ngxWarning
   } = app;
 
-  const ramOk = probe?.ramdisk.ok;
-  const imdiskOk = probe?.imdisk.ok;
+  const locked = busy || inspecting;
   const sceneDeviceMeta = cyclesDeviceMeta(scene?.cycles?.device, scene?.cycles_compute?.compute_device_type);
   const sceneDenoiseMeta = cyclesDenoiseMeta(scene?.cycles);
 
   const progressLabel = error
     ? error
-    : message && message !== '就绪'
-      ? message
-      : `${outputFrames} 帧（Blender ${jobFrameStart}–${jobFrameEnd}） · ${formatLabel(outputFormat)} · ${outputWidth}×${outputHeight}`;
-  const jobCells = busy
-    ? progressCells({
-        exportPhase,
-        prepareRatio,
-        playhead,
-        isVideo: outputFormat === 'prores_422hq' || outputFormat === 'h265_hevc',
-      })
-    : null;
+    : inspecting
+      ? '读取 Blender 场景中…'
+      : message && message !== '就绪'
+        ? message
+        : `${outputFrames} 帧（Blender ${jobFrameStart}–${jobFrameEnd}） · ${formatLabel(outputFormat)} · ${outputWidth}×${outputHeight}`;
   // 任务中的进度按准备、渲染和视频收尾显示；
   // 空闲与出错时回退到单条 ProgressBar（任务进度 / 错误文案）。
 
@@ -256,10 +468,10 @@ export function ExportPage() {
       <aside className="export-settings">
         <SettingsSection title="Blend 文件" defaultExpanded>
           <div className="field-with-action">
-            <TextField label="Blend" size="S" value={blend} onChange={setBlend} isDisabled={busy} />
+            <TextField label="Blend" size="S" value={blend} onChange={setBlend} isDisabled={locked} />
             <ActionButton
               size="S"
-              isDisabled={!blend || inspecting || busy}
+              isDisabled={!blend || locked}
               onPress={() => void inspectBlend(blend)}>
               {inspecting ? '读取中…' : '读取'}
             </ActionButton>
@@ -284,7 +496,7 @@ export function ExportPage() {
             onChecked={(next) => setPin('frameStart', next)}
             value={frameStart}
             onChange={setFrameStart}
-            disabled={!hasScene || busy}
+            disabled={!hasScene || locked}
           />
           <OverrideNumber
             label="结束帧"
@@ -292,14 +504,14 @@ export function ExportPage() {
             onChecked={(next) => setPin('frameEnd', next)}
             value={frameEnd}
             onChange={setFrameEnd}
-            disabled={!hasScene || busy}
+            disabled={!hasScene || locked}
           />
           <div className="override-row">
             <Checkbox
               size="S"
               isSelected={pins.adaptive}
               onChange={(next) => setPin('adaptive', next)}
-              isDisabled={samplingLocked || busy}>
+              isDisabled={samplingLocked || locked}>
               Adaptive 采样
             </Checkbox>
             <Switch
@@ -307,7 +519,7 @@ export function ExportPage() {
               size="S"
               isSelected={adaptive}
               onChange={setAdaptive}
-              isDisabled={!pins.adaptive || samplingLocked || busy}>
+              isDisabled={!pins.adaptive || samplingLocked || locked}>
               {adaptive ? '开' : '关'}
             </Switch>
           </div>
@@ -317,7 +529,7 @@ export function ExportPage() {
             onChecked={(next) => setPin('noiseThreshold', next)}
             value={noiseThreshold}
             onChange={setNoiseThreshold}
-            disabled={samplingLocked || busy}
+            disabled={samplingLocked || locked}
             min={0}
             formatOptions={{minimumFractionDigits: 2, maximumFractionDigits: 4}}
           />
@@ -327,7 +539,7 @@ export function ExportPage() {
             onChecked={(next) => setPin('samples', next)}
             value={samples}
             onChange={setSamples}
-            disabled={samplingLocked || busy}
+            disabled={samplingLocked || locked}
             min={1}
           />
           <OverrideNumber
@@ -336,7 +548,7 @@ export function ExportPage() {
             onChecked={(next) => setPin('minSamples', next)}
             value={minSamples}
             onChange={setMinSamples}
-            disabled={samplingLocked || busy}
+            disabled={samplingLocked || locked}
             min={0}
           />
           <OverrideNumber
@@ -345,7 +557,7 @@ export function ExportPage() {
             onChecked={(next) => setPin('timeLimit', next)}
             value={timeLimit}
             onChange={setTimeLimit}
-            disabled={samplingLocked || busy}
+            disabled={samplingLocked || locked}
             min={0}
           />
           <div className="override-row">
@@ -353,7 +565,7 @@ export function ExportPage() {
               size="S"
               isSelected={!rrLocksDenoise && pins.denoise}
               onChange={(next) => setPin('denoise', next)}
-              isDisabled={rrLocksDenoise || samplingLocked || busy}>
+              isDisabled={rrLocksDenoise || samplingLocked || locked}>
               Denoise
             </Checkbox>
             <Switch
@@ -361,7 +573,7 @@ export function ExportPage() {
               size="S"
               isSelected={!rrLocksDenoise && useDenoising}
               onChange={setUseDenoising}
-              isDisabled={rrLocksDenoise || !pins.denoise || samplingLocked || busy}>
+              isDisabled={rrLocksDenoise || !pins.denoise || samplingLocked || locked}>
               {rrLocksDenoise ? 'RR · 关' : useDenoising ? '开' : '关'}
             </Switch>
           </div>
@@ -371,7 +583,7 @@ export function ExportPage() {
               size="S"
               value={denoiser}
               onChange={(value) => setDenoiser(String(value))}
-              isDisabled={!pins.denoise || samplingLocked || busy}
+              isDisabled={!pins.denoise || samplingLocked || locked}
               styles={style({width: 'full'})}>
               <PickerItem id="OPENIMAGEDENOISE">OIDN</PickerItem>
               <PickerItem id="OPTIX">OptiX</PickerItem>
@@ -386,7 +598,7 @@ export function ExportPage() {
               if (next && mode === 'sr') setNativeResBuffers(false);
               setParallelSegments(next ? 2 : 0);
             }}
-            isDisabled={busy}>
+            isDisabled={locked}>
             滚动并行渲染
           </Switch>
           {parallelSegments >= 2 ? (
@@ -398,13 +610,20 @@ export function ExportPage() {
               minValue={2}
               maxValue={6}
               hideStepper
-              isDisabled={busy}
+              isDisabled={locked}
             />
           ) : null}
-          <Switch size="S" isSelected={perfPersistent} onChange={setPerfPersistent} isDisabled={busy}>
+          <Switch size="S" isSelected={perfPersistent} onChange={setPerfPersistent} isDisabled={locked}>
             持久化数据
           </Switch>
-          <Switch size="S" isSelected={perfCameraCull} onChange={setPerfCameraCull} isDisabled={busy}>
+          <Switch
+            size="S"
+            isSelected={perfHourlyRecycle}
+            onChange={setPerfHourlyRecycle}
+            isDisabled={locked}>
+            每小时重启 Blender 实例
+          </Switch>
+          <Switch size="S" isSelected={perfCameraCull} onChange={setPerfCameraCull} isDisabled={locked}>
             相机剔除
           </Switch>
           <OverrideNumber
@@ -413,11 +632,11 @@ export function ExportPage() {
             onChecked={setPerfCameraCullMarginOverride}
             value={perfCameraCullMargin}
             onChange={setPerfCameraCullMargin}
-            disabled={!perfCameraCull || busy}
+            disabled={!perfCameraCull || locked}
             min={0}
             formatOptions={{minimumFractionDigits: 0, maximumFractionDigits: 2}}
           />
-          <Switch size="S" isSelected={perfDistanceCull} onChange={setPerfDistanceCull} isDisabled={busy}>
+          <Switch size="S" isSelected={perfDistanceCull} onChange={setPerfDistanceCull} isDisabled={locked}>
             距离剔除
           </Switch>
           <OverrideNumber
@@ -426,7 +645,7 @@ export function ExportPage() {
             onChecked={setPerfDistanceCullMarginOverride}
             value={perfDistanceCullMargin}
             onChange={setPerfDistanceCullMargin}
-            disabled={!perfDistanceCull || busy}
+            disabled={!perfDistanceCull || locked}
             min={0}
             formatOptions={{minimumFractionDigits: 0, maximumFractionDigits: 1}}
           />
@@ -438,7 +657,7 @@ export function ExportPage() {
             minValue={1}
             maxValue={8192}
             hideStepper
-            isDisabled={busy}
+            isDisabled={locked}
           />
         </SettingsSection>
         <SettingsSection title="DLSS" defaultExpanded>
@@ -447,7 +666,7 @@ export function ExportPage() {
             size="S"
             value={mode}
             onChange={(value) => setMode(String(value))}
-            isDisabled={busy}
+            isDisabled={locked}
             styles={style({width: 'full'})}>
             <PickerItem id="sr">SR 超分辨率</PickerItem>
             <PickerItem id="rr" isDisabled={!canRR}>
@@ -459,7 +678,7 @@ export function ExportPage() {
             size="S"
             value={quality}
             onChange={(value) => setQuality(String(value))}
-            isDisabled={busy}
+            isDisabled={locked}
             styles={style({width: 'full'})}>
             {QUALITY_OPTIONS.filter(
               (item) => mode !== 'rr' || (RR_QUALITY_IDS as readonly string[]).includes(item.id),
@@ -477,7 +696,7 @@ export function ExportPage() {
                 onChecked={(next) => setPin('percentage', next)}
                 value={percentage}
                 onChange={setPercentage}
-                disabled={!hasScene || busy}
+                disabled={!hasScene || locked}
                 min={1}
                 max={100}
               />
@@ -495,7 +714,7 @@ export function ExportPage() {
               size="S"
               isSelected={nativeResBuffers}
               onChange={setNativeResBuffers}
-              isDisabled={busy || (mode === 'sr' && parallelSegments >= 2 && !nativeResBuffers)}>
+              isDisabled={locked || (mode === 'sr' && parallelSegments >= 2 && !nativeResBuffers)}>
               原生分辨率缓冲
             </Checkbox>
           ) : null}
@@ -504,7 +723,7 @@ export function ExportPage() {
             size="S"
             value={fgEnabled && fgMultiplier >= 2 && !nrBuffer ? `${fgMultiplier}x` : 'off'}
             onChange={(value) => setFg(value === 'off' ? 0 : Number(String(value).replace('x', '')))}
-            isDisabled={!fgEnabled || busy || nrBuffer}
+            isDisabled={!fgEnabled || locked || nrBuffer}
             styles={style({width: 'full'})}>
             {FG_OPTIONS.map((item) => (
               <PickerItem key={item.id} id={item.id}>
@@ -516,7 +735,7 @@ export function ExportPage() {
             size="S"
             isSelected={nrBuffer}
             onChange={setNrBuffer}
-            isDisabled={busy}>
+            isDisabled={locked}>
             导出 NR 引导视频（MKV）
           </Switch>
           <span className={style({font: 'detail-sm', color: 'neutral-subdued'})}>
@@ -525,15 +744,15 @@ export function ExportPage() {
         </SettingsSection>
         <SettingsSection title="导出" defaultExpanded>
           <div className="row-2">
-            <NumberField label="宽" size="S" value={outputWidth} onChange={setOutputWidth} hideStepper isDisabled={busy} />
-            <NumberField label="高" size="S" value={outputHeight} onChange={setOutputHeight} hideStepper isDisabled={busy} />
+            <NumberField label="宽" size="S" value={outputWidth} onChange={setOutputWidth} hideStepper isDisabled={locked} />
+            <NumberField label="高" size="S" value={outputHeight} onChange={setOutputHeight} hideStepper isDisabled={locked} />
           </div>
           <Picker
             label="编码"
             size="S"
             value={outputFormat}
             onChange={(value) => setOutputFormat(String(value))}
-            isDisabled={busy}
+            isDisabled={locked}
             styles={style({width: 'full'})}>
             {OUTPUT_FORMATS.map((item) => (
               <PickerItem key={item.id} id={item.id}>
@@ -541,54 +760,19 @@ export function ExportPage() {
               </PickerItem>
             ))}
           </Picker>
-          <TextField label="文件名模板" size="S" value={filenameTemplate} onChange={setFilenameTemplate} isDisabled={busy} />
+          <TextField label="文件名模板" size="S" value={filenameTemplate} onChange={setFilenameTemplate} isDisabled={locked} />
           <span className={style({font: 'detail-sm', color: 'neutral-subdued'})}>
             v{outputVersion} · {'{job} {version} {frame} {mode}'}
           </span>
           <div className="field-with-action">
-            <TextField label="目录" size="S" value={exportDir} onChange={setExportDir} isDisabled={busy} />
-            <ChooseDirButton onPick={setExportDir} isDisabled={busy} />
+            <TextField label="目录" size="S" value={exportDir} onChange={setExportDir} isDisabled={locked} />
+            <ChooseDirButton onPick={setExportDir} isDisabled={locked} />
           </div>
-          {elevated ? (
-            <Switch size="S" isSelected={useRamdisk} onChange={setUseRamdisk} isDisabled={busy}>
-              使用内存盘
-            </Switch>
+          {!winfspOk ? (
+            <span className={style({font: 'detail-sm', color: 'negative'})}>
+              未检测到 WinFsp 内存缓存驱动（请在「设置」中安装）
+            </span>
           ) : null}
-          {elevated && useRamdisk ? (
-            <>
-              <div className="probe-line">
-                <span
-                  className={
-                    imdiskOk
-                      ? style({font: 'detail-sm', color: 'neutral-subdued'})
-                      : style({font: 'detail-sm', color: 'negative'})
-                  }>
-                  {imdiskOk
-                    ? `ImDisk ${probe?.imdisk.path ?? '已安装'}`
-                    : userErrorMessage(probe?.imdisk.message ?? '请安装 ImDisk Toolkit')}
-                </span>
-                <ActionButton size="S" aria-label="刷新环境状态" onPress={() => refreshProbe()}>
-                  <Refresh />
-                </ActionButton>
-              </div>
-              <span className={style({font: 'detail-sm', color: 'neutral-subdued'})}>
-                {ramOk
-                  ? `${probe?.ramdisk.letter}: ${probe?.ramdisk.label || 'DLSSRAM'}`
-                  : '未挂载'}
-              </span>
-            </>
-          ) : (
-            <div className="field-with-action">
-              <TextField
-                label="缓存路径"
-                size="S"
-                value={cachePath}
-                onChange={setCachePath}
-                isDisabled={busy}
-              />
-              <ChooseDirButton onPick={setCachePath} isDisabled={busy} />
-            </div>
-          )}
         </SettingsSection>
         <SettingsSection title="高级">
           <NumberField
@@ -598,20 +782,30 @@ export function ExportPage() {
             maxValue={8}
             value={windowSize}
             onChange={setWindowSize}
-            isDisabled={busy}
+            isDisabled={locked}
           />
-          {elevated && useRamdisk ? (
-            <NumberField
-              label="内存盘大小 (GB)"
-              size="S"
-              minValue={1}
-              maxValue={64}
-              value={ramdiskGb}
-              onChange={setRamdiskGb}
-              isDisabled={busy}
-              hideStepper
-            />
-          ) : null}
+          <NumberField
+            label="内存缓存上限 (GB)"
+            size="S"
+            minValue={1}
+            maxValue={maxCacheGb}
+            value={effectiveCacheLimitGb}
+            onChange={(val) => setCacheLimitGb(val)}
+            isDisabled={locked}
+            hideStepper
+          />
+          <div style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8}}>
+            <span className={style({font: 'detail-sm', color: 'neutral-subdued'})}>
+              {cacheLimitGb == null
+                ? `自动 10%（${defaultCacheGb} GB${probe?.memory ? ` / ${formatGb(probe.memory.totalBytes)}` : ''}）`
+                : `手动分配（可用 ${probe?.memory ? formatGb(probe.memory.availBytes) : '--'}）`}
+            </span>
+            {cacheLimitGb != null ? (
+              <Button size="S" variant="secondary" isDisabled={locked} onPress={() => setCacheLimitGb(null)}>
+                默认 10%
+              </Button>
+            ) : null}
+          </div>
         </SettingsSection>
       </aside>
 
@@ -620,29 +814,28 @@ export function ExportPage() {
           <div className="preview-frame">
             <canvas ref={registerPreviewCanvas} className="preview-image" aria-label="当前预览帧" />
             {!previewAvailable && <div className={`preview-placeholder ${style({font: 'body', color: 'neutral-subdued'})}`}>
-              {busy ? '等待首帧…' : '暂无预览'}
+              {busy ? '等待首帧…' : inspecting ? '读取场景中…' : '暂无预览'}
             </div>}
           </div>
           <div className={`preview-progress ${style({backgroundColor: 'layer-2', borderRadius: 'lg'})}`}>
-            {jobCells ? (
-              <>
-                {etaText ? <div className={`segbar-eta ${style({font: 'detail-sm', color: 'neutral-subdued'})}`}>{etaText}</div> : null}
-                <div className="segbar" aria-label="导出阶段">
-                  {jobCells.map((cell) => (
-                    <div className="segbar-cell" key={cell.key}>
-                      <ProgressBar label={cell.label} value={Math.round(cell.frac * 100)}
-                        isIndeterminate={cell.indeterminate} size="S" styles={style({width: 'full'})} />
-                    </div>
-                  ))}
-                </div>
-              </>
+            {busy ? (
+              <StageProgressBar
+                exportPhase={exportPhase}
+                prepareRatio={prepareRatio}
+                playhead={playhead}
+                progressPercent={progressPercent}
+                segments={exportSegments}
+                etaText={etaText}
+                message={message}
+              />
             ) : (
-              <ProgressBar
-                aria-label="导出进度"
+              <GlowProgressBar
+                ariaLabel="导出进度"
                 label={progressLabel}
-                value={progressPercent}
-                size="S"
-                styles={style({width: 'full'})}
+                value={inspecting ? 0 : status === 'done' ? 100 : progressPercent}
+                indeterminate={inspecting}
+                tone={error ? 'error' : status === 'done' ? 'done' : 'active'}
+                showPercent={!inspecting && (status === 'done' || progressPercent > 0)}
               />
             )}
           </div>

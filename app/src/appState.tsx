@@ -17,7 +17,9 @@ import {
   RECOMMENDED_PERCENT,
   defaultDcpPath,
   emptyProject,
+  extensionForFormat,
   fgAllowed,
+  isSequenceFormat,
   jobTokenFromBlend,
   nativeResAllowed,
   nextOutputVersion,
@@ -27,6 +29,7 @@ import {
   resolveFilenameTemplate,
   rrAllowed,
   rrQualityAllowed,
+  sequenceBase,
   type DcpProject,
   type JobRecord,
   type PinKey,
@@ -38,6 +41,15 @@ import {userErrorMessage} from './errors';
 export type Route = 'project' | 'export' | 'jobs' | 'nrtool' | 'settings';
 export type ColorSchemePref = 'dark' | 'light' | 'system';
 export type JobStatus = 'idle' | 'running' | 'done' | 'error';
+
+export type ExportSegment = {
+  index: number;
+  start: number;
+  end: number;
+  total: number;
+  done: number;
+  status: 'pending' | 'active' | 'done';
+};
 
 export type QueueJob = {
   id: number;
@@ -70,6 +82,10 @@ export function padFrame(n: number) {
 
 export function basename(filePath: string) {
   return filePath.replace(/\\/g, '/').split('/').filter(Boolean).pop() || filePath;
+}
+
+function normalizeFsPath(p: string | null | undefined): string {
+  return (p || '').trim().replace(/[\\/]+/g, '/').replace(/\/+$/, '').toLowerCase();
 }
 
 export function statusLabel(status: JobStatus) {
@@ -155,15 +171,15 @@ export function useAppState() {
   const [useDenoising, setUseDenoising] = useState(false);
   const [denoiser, setDenoiser] = useState('OPENIMAGEDENOISE');
   const [windowSize, setWindowSize] = useState(6);
-  const [useRamdisk, setUseRamdisk] = useState(true);
-  const [ramdiskGb, setRamdiskGb] = useState(2);
-  const [cachePath, setCachePath] = useState('');
-  const [elevated, setElevated] = useState(false);
+  /** null = 按系统总内存 10% 自动分配；正整数 = 用户手动指定的内存缓存上限 (GB)。 */
+  const [cacheLimitGb, setCacheLimitGb] = useState<number | null>(null);
+  const [exportSegments, setExportSegments] = useState<ExportSegment[]>([]);
   const [cliLog, setCliLogState] = useState(true);
   const [nativeResBuffers, setNativeResBuffers] = useState(false);
   const [nrBuffer, setNrBuffer] = useState(false);
   // 性能兜底（inject.py 同款默认）：边距不勾 = 沿用 blend 值。
   const [perfPersistent, setPerfPersistent] = useState(true);
+  const [perfHourlyRecycle, setPerfHourlyRecycle] = useState(true);
   const [perfCameraCull, setPerfCameraCull] = useState(true);
   const [perfCameraCullMarginOverride, setPerfCameraCullMarginOverride] = useState(false);
   const [perfCameraCullMargin, setPerfCameraCullMargin] = useState(0.1);
@@ -175,6 +191,10 @@ export function useAppState() {
   const [parallelSegments, setParallelSegments] = useState(0);
   const [fg, setFg] = useState(0);
   const [status, setStatus] = useState<JobStatus>('idle');
+  const [stopping, setStopping] = useState(false);
+  const [pausing, setPausing] = useState(false);
+  const [pausedJobs, setPausedJobs] = useState<PausedJob[]>([]);
+  const [resumingPausedId, setResumingPausedId] = useState<string | null>(null);
   /** 导出进度分段：准备（写 dlssconfig）→ 帧导出 → 落盘（mov 收尾）。 */
   const [exportPhase, setExportPhase] = useState<'prepare' | 'render' | 'finalize' | null>(null);
   /** bake（写 dlssconfig）段内比例；渲染开始后 prepare 段视为完成。 */
@@ -196,6 +216,13 @@ export function useAppState() {
   const jobSeq = useRef(1);
   const activeJobIdRef = useRef<number | null>(null);
   const activeJobRef = useRef<QueueJob | null>(null);
+  const activeRunModeRef = useRef<'sr' | 'rr'>('sr');
+  const activeResumeRef = useRef({
+    resumed: false,
+    inputBegin: 0,
+    nextFrame: 0,
+    warmupCount: 0
+  });
   const playheadRef = useRef(1);
   const [frameTiming, setFrameTiming] = useState<FrameTiming>(emptyFrameTiming);
 
@@ -217,9 +244,12 @@ export function useAppState() {
   const playhead = exportProgressRatio(status, renderRatio);
   const progressPercent = Math.round(playhead * 100);
   const remainingFrames = Math.max(0, frameEnd - displayFrame + 1);
-  /** 发起任务前置校验：场景就绪 + 输入缓冲选好（内存盘需管理员，路径模式需缓存路径）。 */
-  const bufferReady = useRamdisk && elevated ? true : cachePath.trim() !== '';
-  const canStart = hasScene && !inspecting && bufferReady;
+  const defaultCacheGb = probe?.memory?.defaultCacheGb ?? 3;
+  const maxCacheGb = probe?.memory?.maxCacheGb ?? 16;
+  const effectiveCacheLimitGb = cacheLimitGb ?? defaultCacheGb;
+  const winfspOk = Boolean(probe?.winfsp?.ok);
+  /** 发起任务前置校验：场景就绪 + WinFsp 内存缓存驱动可用。 */
+  const canStart = hasScene && !inspecting && winfspOk;
   const etaText =
     busy && !error ? formatEtaLine(frameTiming, remainingFrames) : null;
 
@@ -376,14 +406,15 @@ export function useAppState() {
       outputHeight,
       outputFormat,
       exportDir,
+      outputVersion,
+      dcpPath,
       window: windowSize,
-      useRamdisk: useRamdisk && elevated,
-      cachePath: useRamdisk && elevated ? '' : cachePath,
-      ramdiskGb,
+      cacheLimitGb: effectiveCacheLimitGb,
       overrides,
       nativeResBuffers: nativeResEnabled && nativeResBuffers,
       nrBuffer,
       perfPersistent,
+      perfHourlyRecycle,
       perfCameraCull,
       cameraCullMargin:
         perfCameraCull && perfCameraCullMarginOverride ? perfCameraCullMargin : undefined,
@@ -415,14 +446,15 @@ export function useAppState() {
     outputHeight,
     outputFormat,
     exportDir,
+    outputVersion,
+    dcpPath,
     windowSize,
-    useRamdisk,
-    ramdiskGb,
-    cachePath,
+    effectiveCacheLimitGb,
     nativeResBuffers,
     nativeResEnabled,
     nrBuffer,
     perfPersistent,
+    perfHourlyRecycle,
     perfCameraCull,
     perfCameraCullMarginOverride,
     perfCameraCullMargin,
@@ -461,12 +493,11 @@ export function useAppState() {
       filenameTemplate: filenameTemplate || DEFAULT_FILENAME_TEMPLATE,
       outputVersion,
       windowSize,
-      useRamdisk,
-      ramdiskGb,
-      cachePath,
+      cacheLimitGb,
       nativeResBuffers,
       nrBuffer,
       perfPersistent,
+      perfHourlyRecycle,
       perfCameraCull,
       perfCameraCullMarginOverride,
       perfCameraCullMargin,
@@ -505,12 +536,15 @@ export function useAppState() {
     setFilenameTemplate(project.filenameTemplate || DEFAULT_FILENAME_TEMPLATE);
     setOutputVersion(Math.max(1, project.outputVersion || 1));
     setWindowSize(project.windowSize);
-    setUseRamdisk(project.useRamdisk);
-    setRamdiskGb(Math.min(64, Math.max(1, Math.round(project.ramdiskGb ?? 2))));
-    setCachePath(project.cachePath);
+    setCacheLimitGb(
+      project.cacheLimitGb != null
+        ? Math.min(64, Math.max(1, Math.round(project.cacheLimitGb)))
+        : null
+    );
     setNativeResBuffers(Boolean(project.nativeResBuffers));
     setNrBuffer(Boolean(project.nrBuffer));
     setPerfPersistent(project.perfPersistent ?? true);
+    setPerfHourlyRecycle(project.perfHourlyRecycle ?? true);
     setPerfCameraCull(project.perfCameraCull ?? true);
     setPerfCameraCullMarginOverride(Boolean(project.perfCameraCullMarginOverride));
     setPerfCameraCullMargin(project.perfCameraCullMargin ?? 0.1);
@@ -531,7 +565,7 @@ export function useAppState() {
       setScene(null);
       setInspectError(next.error || '读取场景失败');
       setMessage(next.error || '读取场景失败');
-      if (fromProject) applyProject(fromProject, null);
+      setProjectReady(true);
       return;
     }
     if (String(next.engine || '').toUpperCase() === 'CYCLES') {
@@ -539,19 +573,25 @@ export function useAppState() {
         setScene(null);
         setInspectError('Cycles 场景缺少 cycles 数据');
         setMessage('Cycles 场景缺少 cycles 数据');
+        setProjectReady(true);
         return;
       }
       if (!next.cycles.denoiser) {
         setScene(null);
         setInspectError('Cycles 场景缺少 denoiser');
         setMessage('Cycles 场景缺少 denoiser');
+        setProjectReady(true);
         return;
       }
     }
     setScene(next);
     setInspectError(null);
     if (fromProject) {
-      applyProject(fromProject, next);
+      // openDcp already applied loaded.project before inspectBlend; never re-apply
+      // the stale snapshot here so user edits or live state cannot be clobbered.
+      if (!rrAllowed(next.engine)) {
+        setMode((prev) => (prev === 'rr' ? 'sr' : prev));
+      }
     } else {
       setPins(EMPTY_PINS);
       setPercentage(next.resolution_percentage);
@@ -633,7 +673,6 @@ export function useAppState() {
         const text = result.error || '读取场景失败';
         setInspectError(text);
         setMessage(text);
-        if (fromProject) applyProject(fromProject, null);
         setProjectReady(true);
         return;
       }
@@ -745,7 +784,6 @@ export function useAppState() {
       setRecents(listed);
       setMaximized(isMax);
       if (launch.version) setAppVersion(launch.version);
-      setElevated(Boolean(launch.elevated));
       let storedLog: string | null = null;
       try {
         storedLog = window.localStorage.getItem(CLI_LOG_KEY);
@@ -780,6 +818,9 @@ export function useAppState() {
       });
     };
     runProbe();
+    void window.dlss.listPaused().then((list) => {
+      if (!cancelled) setPausedJobs(list);
+    });
     const stopMax = window.dlss.onMaximized(setMaximized);
     return () => {
       cancelled = true;
@@ -822,14 +863,13 @@ export function useAppState() {
   }, [route, dcpPath]);
 
   useEffect(() => {
-    if (route !== 'export' || !dcpPath || !projectReady || inspecting || skipAutosave.current) return;
+    if (!dcpPath || !projectReady || inspecting || skipAutosave.current) return;
     const snapshot = snapshotProject();
     const handle = window.setTimeout(() => {
       void window.dlss.saveDcp(dcpPath, snapshot);
     }, 450);
     return () => window.clearTimeout(handle);
   }, [
-    route,
     dcpPath,
     projectReady,
     inspecting,
@@ -855,12 +895,11 @@ export function useAppState() {
     filenameTemplate,
     outputVersion,
     windowSize,
-    useRamdisk,
-    ramdiskGb,
-    cachePath,
+    effectiveCacheLimitGb,
     nativeResBuffers,
     nrBuffer,
     perfPersistent,
+    perfHourlyRecycle,
     perfCameraCull,
     perfCameraCullMarginOverride,
     perfCameraCullMargin,
@@ -947,6 +986,127 @@ export function useAppState() {
     setHistory((existing) => [record, ...existing]);
   }
 
+  async function refreshPausedJobs() {
+    try {
+      const list = await window.dlss.listPaused();
+      setPausedJobs(list);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function removeHistoryRecords(indices: Iterable<number>) {
+    const toRemove = new Set(indices);
+    if (toRemove.size === 0) return;
+    const next = history.filter((_, i) => !toRemove.has(i));
+    setHistory(next);
+    if (dcpPath && projectReady && !inspecting) {
+      const snapshot: DcpProject = {
+        ...snapshotProject(),
+        history: next.length ? next : undefined
+      };
+      void window.dlss.saveDcp(dcpPath, snapshot);
+    }
+  }
+
+  function removeHistoryRecord(index: number) {
+    removeHistoryRecords([index]);
+  }
+
+  async function deletePausedJobs(ids: string[]) {
+    if (ids.length === 0) return;
+    for (const id of ids) {
+      const res = await window.dlss.deletePaused(id);
+      if (!res.ok && res.error) {
+        setError(userErrorMessage(res.error));
+      }
+    }
+    await refreshPausedJobs();
+  }
+
+  async function pickAvailableVersion(baseVersion: number) {
+    const jobToken = jobTokenFromBlend(blend);
+    const hasVersionToken = filenameTemplate.includes('{version}');
+    if (!hasVersionToken) {
+      const resolved = resolveFilenameTemplate(filenameTemplate, {
+        job: jobToken,
+        mode,
+        version: baseVersion,
+        format: outputFormat
+      });
+      return resolved.ok ? {ok: true as const, template: resolved.template, version: baseVersion} : resolved;
+    }
+
+    const [entries, livePaused] = await Promise.all([
+      window.dlss.listDir(exportDir).catch(() => null),
+      window.dlss.listPaused().catch(() => pausedJobs)
+    ]);
+    const fileNames = new Set(
+      (entries ?? []).filter((e) => !e.isDir).map((e) => e.name.toLowerCase())
+    );
+    const normExport = exportDir.replace(/[\\/]+$/, '').toLowerCase();
+    const pausedTargets = new Set(
+      livePaused
+        .filter((p) => p.request.exportDir.replace(/[\\/]+$/, '').toLowerCase() === normExport)
+        .map((p) => p.outputTemplate.toLowerCase())
+    );
+    const seq = isSequenceFormat(outputFormat);
+    const ext = extensionForFormat(outputFormat).toLowerCase();
+
+    let ver = Math.max(1, Math.trunc(baseVersion || 1));
+    const maxVer = ver + 999;
+    while (ver <= maxVer) {
+      const resolved = resolveFilenameTemplate(filenameTemplate, {
+        job: jobToken,
+        mode,
+        version: ver,
+        format: outputFormat
+      });
+      if (!resolved.ok) return resolved;
+      const lowerTmpl = resolved.template.toLowerCase();
+      let taken = pausedTargets.has(lowerTmpl);
+      if (!taken) {
+        if (seq) {
+          const base = sequenceBase(resolved.template).toLowerCase();
+          for (const name of fileNames) {
+            if (name.endsWith(ext) && name.startsWith(base)) {
+              taken = true;
+              break;
+            }
+          }
+        } else {
+          const dot = lowerTmpl.lastIndexOf('.');
+          const stem = dot > 0 ? lowerTmpl.slice(0, dot) : lowerTmpl;
+          const fileExt = dot > 0 ? lowerTmpl.slice(dot) : ext;
+          const partPrefix = `${stem}_`;
+          taken = fileNames.has(lowerTmpl);
+          if (!taken) {
+            for (const name of fileNames) {
+              if (name.startsWith(partPrefix) && name.endsWith(fileExt)) {
+                const middle = name.slice(partPrefix.length, name.length - fileExt.length);
+                if (/^\d+$/.test(middle)) {
+                  taken = true;
+                  break;
+                }
+              }
+            }
+          }
+        }
+      }
+      if (!taken) {
+        return {ok: true as const, template: resolved.template, version: ver};
+      }
+      ver += 1;
+    }
+    const fallback = resolveFilenameTemplate(filenameTemplate, {
+      job: jobToken,
+      mode,
+      version: ver,
+      format: outputFormat
+    });
+    return fallback.ok ? {ok: true as const, template: fallback.template, version: ver} : fallback;
+  }
+
   async function startExport() {
     if (isNrExporting()) return;
     setError(null);
@@ -974,12 +1134,7 @@ export function useAppState() {
       setError(userErrorMessage(ngxWarning));
       return;
     }
-    const resolved = resolveFilenameTemplate(filenameTemplate, {
-      job: jobTokenFromBlend(blend),
-      mode,
-      version: outputVersion,
-      format: outputFormat
-    });
+    const resolved = await pickAvailableVersion(outputVersion);
     if (!resolved.ok) {
       setStatus('error');
       setError(resolved.error);
@@ -987,7 +1142,11 @@ export function useAppState() {
       clearFrameTiming();
       return;
     }
+    if (resolved.version !== outputVersion) {
+      setOutputVersion(resolved.version);
+    }
     const jobId = pushJobCard();
+    setResumingPausedId(null);
     setRenderRatio(0);
     setPrepareRatio(0);
     setExportPhase('prepare');
@@ -997,7 +1156,11 @@ export function useAppState() {
     resetFrameTiming(frameStart);
     setMessage(mode === 'rr' ? 'RR 导出中' : 'SR 导出中');
     try {
-      const result = await window.dlss.start({...request, outputTemplate: resolved.template});
+      const result = await window.dlss.start({
+        ...request,
+        outputTemplate: resolved.template,
+        outputVersion: resolved.version
+      });
       if (!result.ok) {
         const text = userErrorMessage(result.error ?? '导出失败');
         setStatus('error');
@@ -1016,17 +1179,154 @@ export function useAppState() {
     }
   }
 
-  async function stopExport() {
+  async function pauseExport() {
+    if (pausing || stopping) return;
+    setPausing(true);
+    setMessage('正在保存暂停缓存…');
     try {
-      await window.dlss.stop();
+      const res = await window.dlss.pause();
+      if (!res.ok && res.error) {
+        setError(userErrorMessage(res.error));
+      }
+    } catch (err) {
+      const text = err instanceof Error ? err.message : '暂停失败';
+      setError(text);
+    } finally {
+      setPausing(false);
+    }
+    await refreshPausedJobs();
+  }
+
+  function pausedMatchesOpenProject(job: PausedJob): boolean {
+    if (!hasProject) return false;
+    const curDcp = normalizeFsPath(dcpPath);
+    const jobDcp = normalizeFsPath(job.dcpPath);
+    if (curDcp && jobDcp && curDcp === jobDcp) return true;
+    const curBlend = normalizeFsPath(blend);
+    const jobBlend = normalizeFsPath(job.request.blend);
+    return Boolean(curBlend && jobBlend && curBlend === jobBlend);
+  }
+
+  function currentResumeOverrides(): ResumeOverrides {
+    return {
+      parallelSegments: parallelSegments >= 2 ? Math.min(6, parallelSegments) : 0,
+      cacheLimitGb: effectiveCacheLimitGb,
+      perfPersistent,
+      perfHourlyRecycle,
+      perfCameraCull,
+      cameraCullMargin:
+        perfCameraCull && perfCameraCullMarginOverride ? perfCameraCullMargin : null,
+      perfDistanceCull,
+      distanceCullMargin:
+        perfDistanceCull && perfDistanceCullMarginOverride ? perfDistanceCullMargin : null,
+      perfTileSize,
+      window: windowSize
+    };
+  }
+
+  async function resumePausedJob(job: PausedJob) {
+    if (isNrExporting() || busy) return;
+    setError(null);
+    const sameProject = pausedMatchesOpenProject(job);
+    const resumeOverrides = sameProject ? currentResumeOverrides() : undefined;
+    if (!sameProject && job.dcpPath && (await window.dlss.exists(job.dcpPath))) {
+      await openDcp(job.dcpPath);
+    }
+    setRoute('export');
+    const id = jobSeq.current++;
+    const card: QueueJob = {
+      id,
+      name: job.name,
+      status: 'running',
+      frameStart: job.frameStart,
+      frameEnd: job.frameEnd,
+      outputWidth: job.request.outputWidth ?? outputWidth,
+      outputHeight: job.request.outputHeight ?? outputHeight,
+      mode: job.request.mode,
+      outputDir: job.request.exportDir,
+      outputFormat: job.request.outputFormat,
+      template: job.outputTemplate
+    };
+    activeJobIdRef.current = id;
+    activeJobRef.current = card;
+    setJobs((prev) => [...prev, card]);
+
+    const initialRatio =
+      job.totalOutputFrames > 0
+        ? Math.min(0.99, Math.max(0, job.completedOutputFrames / job.totalOutputFrames))
+        : 0;
+    activeRunModeRef.current = job.request.mode === 'rr' ? 'rr' : 'sr';
+    const expectedWarmup =
+      job.nextFrame > job.frameStart ? Math.min(12, job.nextFrame - job.frameStart) : 0;
+    activeResumeRef.current = {
+      resumed: true,
+      inputBegin: Math.max(job.frameStart, job.nextFrame - expectedWarmup),
+      nextFrame: job.nextFrame,
+      warmupCount: expectedWarmup
+    };
+    setRenderRatio(initialRatio);
+    setPrepareRatio(0.5);
+    setExportPhase('prepare');
+    setResumingPausedId(job.id);
+    setStatus('running');
+    clearPreviewCanvas();
+    resetFrameTiming(activeResumeRef.current.inputBegin);
+    setMessage(`正在恢复暂停配置（从第 ${job.nextFrame} 帧续渲）…`);
+
+    try {
+      const result = await window.dlss.resumePaused(job.id, resumeOverrides);
+      if (!result.ok) {
+        const text = userErrorMessage(result.error ?? '恢复任务失败');
+        setResumingPausedId(null);
+        setStatus('error');
+        setError(text);
+        setMessage(text);
+        clearFrameTiming();
+        patchJob(id, {status: 'error'});
+      }
+    } catch (err) {
+      const text = userErrorMessage(err instanceof Error ? err.message : '恢复任务失败');
+      setResumingPausedId(null);
+      setStatus('error');
+      setError(text);
+      setMessage(text);
+      clearFrameTiming();
+      patchJob(id, {status: 'error'});
+    }
+  }
+
+  async function deletePausedJob(id: string) {
+    const res = await window.dlss.deletePaused(id);
+    if (!res.ok && res.error) {
+      setError(userErrorMessage(res.error));
+    }
+    await refreshPausedJobs();
+  }
+
+  async function stopExport() {
+    if (stopping) return;
+    setStopping(true);
+    setMessage('正在停止并收尾…');
+    let finalized = false;
+    try {
+      const res = await window.dlss.stop();
+      finalized = Boolean(res?.finalized);
     } catch (err) {
       const text = err instanceof Error ? err.message : '停止失败';
       setError(text);
+    } finally {
+      setStopping(false);
     }
-    setStatus('idle');
-    setMessage('已停止');
-    clearFrameTiming();
-    patchJob(activeJobIdRef.current, {status: 'idle'});
+    if (!finalized) {
+      setResumingPausedId(null);
+      setStatus('idle');
+      setMessage('就绪');
+      setExportPhase(null);
+      setPrepareRatio(0);
+      setExportSegments([]);
+      clearFrameTiming();
+      patchJob(activeJobIdRef.current, {status: 'idle'});
+    }
   }
 
   function refreshProbe() {
@@ -1092,35 +1392,90 @@ export function useAppState() {
         });
       }
       if (event.type === 'export_start' || event.type === 'job_started') {
-        setRenderRatio(0);
+        const initPct =
+          typeof event.initialPercent === 'number' && Number.isFinite(event.initialPercent)
+            ? Math.min(0.99, Math.max(0, event.initialPercent))
+            : 0;
+        const runMode: 'sr' | 'rr' =
+          event.mode === 'rr' ? 'rr' : event.mode === 'sr' ? 'sr' : activeRunModeRef.current;
+        activeRunModeRef.current = runMode;
+        const isResumed = Boolean(event.resumed);
+        const warmupCount =
+          typeof event.warmupCount === 'number' && Number.isFinite(event.warmupCount)
+            ? Math.max(0, Math.trunc(event.warmupCount))
+            : isResumed
+              ? activeResumeRef.current.warmupCount
+              : 0;
+        const inputBegin =
+          typeof event.inputBegin === 'number' && Number.isFinite(event.inputBegin)
+            ? Math.trunc(event.inputBegin)
+            : isResumed
+              ? activeResumeRef.current.inputBegin
+              : frameStart;
+        const nextFrame =
+          typeof event.nextFrame === 'number' && Number.isFinite(event.nextFrame)
+            ? Math.trunc(event.nextFrame)
+            : isResumed
+              ? activeResumeRef.current.nextFrame
+              : frameStart;
+        activeResumeRef.current = {resumed: isResumed, inputBegin, nextFrame, warmupCount};
+
+        setRenderRatio((prev) => (event.type === 'export_start' ? initPct : Math.max(prev, initPct)));
         setStatus('running');
         setError(null);
-        setPrepareRatio(0);
+        setPrepareRatio(isResumed ? 0.5 : 0);
+        if (event.type === 'export_start') setExportSegments([]);
         if (event.fg != null) setFg(parseFg(event.fg));
-        resetFrameTiming(frameStart);
+        resetFrameTiming(isResumed ? inputBegin : frameStart);
         if (event.type === 'export_start') {
-          // 帧导出前的 bake（写 dlssconfig/LUT）先行，占进度前 10%。
           setExportPhase('prepare');
-          setMessage('准备导出');
+          setMessage(isResumed ? '正在恢复暂停配置…' : '导出相机数据');
         } else {
+          const modeTag = runMode === 'rr' ? 'RR' : 'SR';
           setExportPhase('render');
-          setMessage(event.mode === 'rr' ? 'RR 导出中' : 'SR 导出中');
+          setMessage(
+            isResumed && warmupCount > 0
+              ? `${modeTag} 预热中（0/${warmupCount} 帧，用于恢复时域积累）`
+              : `${modeTag} 渲染中`
+          );
         }
         ensureActiveJob({
           status: 'running',
-          mode: typeof event.mode === 'string' ? event.mode : mode
+          mode: runMode
         });
       }
+      if (event.type === 'ram_window_plan' && Array.isArray(event.segments)) {
+        // Single-worker renders use internal 24-frame memory-check windows silently;
+        // only show the multi-segment progress capsules when parallel workers >= 2.
+        if (typeof event.workers === 'number' && event.workers < 2) {
+          setExportSegments([]);
+        } else {
+          const list: ExportSegment[] = (event.segments as Array<Record<string, unknown>>).map((seg, i) => ({
+            index: typeof seg.index === 'number' ? seg.index : i,
+            start: typeof seg.start === 'number' ? seg.start : 0,
+            end: typeof seg.end === 'number' ? seg.end : 0,
+            total: typeof seg.total === 'number' ? Math.max(1, seg.total) : 1,
+            done: 0,
+            status: 'pending'
+          }));
+          setExportSegments(list);
+        }
+      }
+      if (event.type === 'window_done' && typeof event.window_index === 'number') {
+        const idx = event.window_index;
+        setExportSegments((prev) =>
+          prev.map((seg) => (seg.index === idx ? {...seg, done: seg.total, status: 'done'} : seg))
+        );
+      }
       if (event.type === 'engine_progress' && typeof event.percent === 'number') {
-        // orchestrator 归一后的进度：percent 是当前阶段的 0–1 比例。
         const phase = event.phase === 'prepare' || event.phase === 'finalize' ? event.phase : 'render';
         setExportPhase(phase);
         if (phase === 'prepare') {
           setPrepareRatio(Math.min(1, Math.max(0, event.percent)));
-          setMessage('准备导出');
+          setMessage(activeResumeRef.current.resumed ? '正在恢复暂停配置…' : '导出相机数据');
         } else if (phase === 'finalize') {
-          setRenderRatio(1);
-          setMessage('写入视频中');
+          setRenderRatio(0.99);
+          setMessage('完成收尾中…');
         } else if (Number.isFinite(event.percent)) {
           setRenderRatio((prev) => Math.max(prev, Math.min(1, Math.max(0, event.percent as number))));
         }
@@ -1136,49 +1491,109 @@ export function useAppState() {
         };
         pumpPreview();
       }
-      if (event.type === 'job_phase' && typeof event.message === 'string' && event.message) {
-        setMessage(String(event.message));
-      }
-      if ((event.type === 'progress' || event.type === 'frame_done') && typeof event.frame === 'number') {
-        const mapped = mapBlenderFrame(event.frame, frameStart, frameEnd);
-        if (mapped != null) {
-          advancePlayhead(mapped);
-          setMessage((prev) =>
-            prev.startsWith('渲染') || prev.startsWith('引导') || prev.startsWith('重建')
-              ? prev
-              : `第 ${mapped} 帧`
+      if (event.type === 'job_phase') {
+        if (typeof event.message === 'string' && event.message) setMessage(String(event.message));
+        if (typeof event.window_index === 'number' && event.phase !== 'rebuild') {
+          const idx = event.window_index;
+          setExportSegments((prev) =>
+            prev.map((seg) => (seg.index === idx && seg.status === 'pending' ? {...seg, status: 'active'} : seg))
           );
         }
       }
+      if ((event.type === 'progress' || event.type === 'frame_done') && typeof event.frame === 'number') {
+        if (typeof event.window_index === 'number' && typeof event.window_published === 'number') {
+          const idx = event.window_index;
+          const pub = event.window_published;
+          setExportSegments((prev) =>
+            prev.map((seg) =>
+              seg.index === idx ? {...seg, done: Math.min(seg.total, pub), status: seg.status === 'done' ? 'done' : 'active'} : seg
+            )
+          );
+        }
+        const mapped = mapBlenderFrame(event.frame, frameStart, frameEnd);
+        if (mapped != null) {
+          advancePlayhead(mapped);
+          const res = activeResumeRef.current;
+          const modeTag = activeRunModeRef.current === 'rr' ? 'RR' : 'SR';
+          const sourceFrame =
+            typeof event.source_frame === 'number' && Number.isFinite(event.source_frame)
+              ? Math.trunc(event.source_frame)
+              : mapped;
+          if (res.resumed && res.warmupCount > 0 && sourceFrame < res.nextFrame) {
+            const doneWarmup = Math.min(res.warmupCount, Math.max(1, sourceFrame - res.inputBegin + 1));
+            setMessage(`${modeTag} 预热中（${doneWarmup}/${res.warmupCount} 帧）`);
+          } else {
+            if (res.resumed && res.warmupCount > 0 && sourceFrame >= res.nextFrame) {
+              activeResumeRef.current = {...res, warmupCount: 0};
+            }
+            setMessage((prev) =>
+              prev.startsWith('渲染') || prev.startsWith('引导') || prev.startsWith('重建')
+                ? prev
+                : `${modeTag} 渲染中 · 第 ${mapped} 帧`
+            );
+          }
+        }
+      }
       if (event.type === 'export_done') {
+        activeResumeRef.current = {resumed: false, inputBegin: 0, nextFrame: 0, warmupCount: 0};
+        setResumingPausedId(null);
         setStatus('done');
-        setPlayhead(frameEnd);
+        if (!event.stoppedEarly) setPlayhead(frameEnd);
         clearFrameTiming();
         setExportPhase(null);
         setPrepareRatio(0);
+        setExportSegments([]);
         setOutputVersion((prev) => nextOutputVersion(prev));
-        setMessage(`已写入 ${exportDir}`);
+        setMessage(event.stoppedEarly ? `已停止并完成导出至 ${exportDir}` : `已写入 ${exportDir}`);
+        if (typeof event.warning === 'string' && event.warning) {
+          setError(userErrorMessage(event.warning));
+        }
         patchJob(activeJobIdRef.current, {status: 'done'});
         recordJobResult(activeJobIdRef.current, 'done');
+        void window.dlss.listPaused().then(setPausedJobs).catch(() => {});
+      }
+      if (event.type === 'export_paused') {
+        activeResumeRef.current = {resumed: false, inputBegin: 0, nextFrame: 0, warmupCount: 0};
+        setResumingPausedId(null);
+        setStatus('idle');
+        setPausing(false);
+        setMessage('已暂停，进度与分段已保存（可在「任务」页继续）');
+        setExportPhase(null);
+        setPrepareRatio(0);
+        setExportSegments([]);
+        clearFrameTiming();
+        if (typeof event.warning === 'string' && event.warning) {
+          setError(userErrorMessage(event.warning));
+        }
+        patchJob(activeJobIdRef.current, {status: 'idle'});
+        activeJobIdRef.current = null;
+        activeJobRef.current = null;
+        void window.dlss.listPaused().then(setPausedJobs).catch(() => {});
       }
       if (event.type === 'export_error' || event.type === 'error') {
+        activeResumeRef.current = {resumed: false, inputBegin: 0, nextFrame: 0, warmupCount: 0};
+        setResumingPausedId(null);
         const text = userErrorMessage(event.message ?? '导出失败');
         setStatus('error');
         setError(text);
         setMessage(text);
         setExportPhase(null);
         setPrepareRatio(0);
+        setExportSegments([]);
         clearFrameTiming();
         patchJob(activeJobIdRef.current, {status: 'error'});
         recordJobResult(activeJobIdRef.current, 'error');
       }
       if (event.type === 'stopped') {
+        activeResumeRef.current = {resumed: false, inputBegin: 0, nextFrame: 0, warmupCount: 0};
+        setResumingPausedId(null);
         // 中止后回到刚加载项目的空闲态：进度条归零、文案就绪。
         setStatus((prev) => (prev === 'running' ? 'idle' : prev));
         setMessage('就绪');
         setPlayhead(frameStart);
         setExportPhase(null);
         setPrepareRatio(0);
+        setExportSegments([]);
         clearFrameTiming();
         if (typeof event.warning === 'string' && event.warning) {
           setError(userErrorMessage(event.warning));
@@ -1247,13 +1662,13 @@ export function useAppState() {
     setDenoiser,
     windowSize,
     setWindowSize,
-    useRamdisk,
-    setUseRamdisk,
-    ramdiskGb,
-    setRamdiskGb,
-    cachePath,
-    setCachePath,
-    elevated,
+    cacheLimitGb,
+    setCacheLimitGb,
+    defaultCacheGb,
+    maxCacheGb,
+    effectiveCacheLimitGb,
+    winfspOk,
+    exportSegments,
     cliLog,
     setCliLog,
     nativeResBuffers,
@@ -1263,6 +1678,8 @@ export function useAppState() {
     setNrBuffer,
     perfPersistent,
     setPerfPersistent,
+    perfHourlyRecycle,
+    setPerfHourlyRecycle,
     perfCameraCull,
     setPerfCameraCull,
     perfCameraCullMarginOverride,
@@ -1298,6 +1715,8 @@ export function useAppState() {
     // job state
     status,
     busy,
+    stopping,
+    pausing,
     message,
     error,
     setError,
@@ -1316,7 +1735,17 @@ export function useAppState() {
     registerPreviewCanvas,
     previewAvailable,
     startExport,
+    pauseExport,
     stopExport,
+    pausedJobs,
+    resumingPausedId,
+    pausedMatchesOpenProject,
+    refreshPausedJobs,
+    resumePausedJob,
+    deletePausedJob,
+    deletePausedJobs,
+    removeHistoryRecord,
+    removeHistoryRecords,
     jobs,
     history,
     ngxWarning,

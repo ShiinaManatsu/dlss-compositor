@@ -206,6 +206,7 @@ body,
 .export-settings,
 .page-settings,
 .page-jobs,
+.jobs-scroll,
 .inspector-body {
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, canvastext 28%, transparent) transparent;
@@ -213,19 +214,22 @@ body,
 
 .export-settings::-webkit-scrollbar,
 .page-settings::-webkit-scrollbar,
-.page-jobs::-webkit-scrollbar {
+.page-jobs::-webkit-scrollbar,
+.jobs-scroll::-webkit-scrollbar {
   width: 8px;
 }
 
 .export-settings::-webkit-scrollbar-track,
 .page-settings::-webkit-scrollbar-track,
-.page-jobs::-webkit-scrollbar-track {
+.page-jobs::-webkit-scrollbar-track,
+.jobs-scroll::-webkit-scrollbar-track {
   background: transparent;
 }
 
 .export-settings::-webkit-scrollbar-thumb,
 .page-settings::-webkit-scrollbar-thumb,
-.page-jobs::-webkit-scrollbar-thumb {
+.page-jobs::-webkit-scrollbar-thumb,
+.jobs-scroll::-webkit-scrollbar-thumb {
   background: color-mix(in srgb, canvastext 28%, transparent);
   border-radius: 8px;
 }
@@ -279,10 +283,38 @@ body,
 }
 
 .workbench-inspector, .workbench-viewer { min-width: 0; min-height: 0; display: flex; }
-.panel-splitter { cursor: col-resize; touch-action: none; position: relative; border-radius: 4px; }
-.panel-splitter::after { content: ''; position: absolute; inset: 12px 4px; border-radius: 4px; background: transparent; }
-.panel-splitter:hover::after, .panel-splitter:focus-visible::after { background: color-mix(in srgb, currentColor 30%, transparent); }
-.panel-splitter:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
+.panel-splitter {
+  cursor: col-resize;
+  touch-action: none;
+  position: relative;
+}
+.panel-splitter::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 2px;
+  height: 36px;
+  transform: translate(-50%, -50%);
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 16%, transparent);
+  transition:
+    height 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 180ms ease,
+    box-shadow 180ms ease;
+}
+.panel-splitter:hover::after,
+.panel-splitter:focus-visible::after {
+  height: min(140px, calc(100% - 48px));
+  background: color-mix(in srgb, #2680eb 78%, currentColor);
+  box-shadow: 0 0 8px color-mix(in srgb, #2680eb 42%, transparent);
+}
+.panel-splitter.is-dragging::after {
+  height: calc(100% - 32px);
+  background: #2680eb;
+  box-shadow: 0 0 10px color-mix(in srgb, #2680eb 65%, transparent);
+}
+.panel-splitter:focus-visible { outline: none; }
 .export-body.is-compact { display:flex; flex-direction:column; gap:var(--control-gap); }
 .export-body.is-compact .workbench-viewer { flex:1; }
 .workbench-tools { display:flex; justify-content:flex-end; }
@@ -407,21 +439,443 @@ body,
   gap: 12px;
 }
 
-/* Each phase uses an actual S2 ProgressBar. Wrap when six segments won't fit. */
-.segbar {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
-  gap: 16px;
-}
-
-.segbar-cell {
-  flex: 1;
+/* Collapsible multi-stage / segmented export progress bar */
+.stagebar-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
   min-width: 0;
-  container-type: inline-size;
+  --stage-track-h: 6px;
+  --stage-active-h: 8px;
+  --stage-track-bg: color-mix(in srgb, currentColor 16%, transparent);
+  --stage-fill-bg: #2680eb;
+  --stage-fill-hi: #58a6ff;
+  --stage-done-bg: #2d9d78;
 }
 
-.segbar-eta {
+.stagebar-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
   font-variant-numeric: tabular-nums;
+}
+
+.stagebar-meta-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+  flex: 1 1 auto;
+}
+
+.stagebar-msg {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.stagebar-eta {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.stage-count-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 9%, transparent);
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.stage-count-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--stage-fill-bg);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--stage-fill-bg) 70%, transparent);
+}
+
+.stage-count-dot.is-done {
+  background: var(--stage-done-bg);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--stage-done-bg) 70%, transparent);
+}
+
+.stage-worker-chips {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.stage-worker-chip {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--stage-fill-bg) 16%, transparent);
+  color: color-mix(in srgb, var(--stage-fill-bg) 75%, currentColor);
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.stagebar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+  min-height: 22px;
+  overflow: hidden;
+}
+
+.stage-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 0 0 auto;
+  transition:
+    flex-grow 420ms cubic-bezier(0.22, 1, 0.36, 1),
+    flex-basis 420ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 260ms ease;
+}
+
+.stage-item.is-active {
+  flex: 1 1 0%;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.stage-item.is-pending {
+  opacity: 0.72;
+}
+
+.stage-label {
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+}
+
+.stage-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--stage-done-bg);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.stage-pct {
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-size: 12px;
+  line-height: 16px;
+  opacity: 0.82;
+  font-variant-numeric: tabular-nums;
+}
+
+.stage-dot {
+  width: var(--stage-track-h);
+  height: var(--stage-track-h);
+  border-radius: 999px;
+  background: var(--stage-track-bg);
+  flex: 0 0 var(--stage-track-h);
+  transition:
+    background-color 280ms ease,
+    transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.stage-track {
+  position: relative;
+  flex: 1 1 0%;
+  min-width: 32px;
+  height: var(--stage-active-h);
+  border-radius: 999px;
+  background: var(--stage-track-bg);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--stage-fill-bg) 28%, transparent);
+  overflow: hidden;
+}
+
+.stage-fill {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--stage-fill-bg), var(--stage-fill-hi));
+  box-shadow: 0 0 8px color-mix(in srgb, var(--stage-fill-bg) 55%, transparent);
+  overflow: hidden;
+  transition: width 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.stage-fill::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 55%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.38) 50%,
+    transparent 100%
+  );
+  animation: stage-shimmer 1.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.stage-fill.is-indeterminate {
+  width: 36% !important;
+  animation: stage-indeterminate 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.stage-fill.is-indeterminate::after {
+  display: none;
+}
+
+/* Unified glowing capsule progress bar (Export idle/done/error, Jobs, NR/FG) */
+.glowbar-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  --gb-from: #2680eb;
+  --gb-to: #58a6ff;
+  --gb-track: color-mix(in srgb, currentColor 15%, transparent);
+}
+
+.glowbar-wrap.is-done {
+  --gb-from: #238666;
+  --gb-to: #33b88b;
+}
+
+.glowbar-wrap.is-paused {
+  --gb-from: #d97706;
+  --gb-to: #f5a623;
+}
+
+.glowbar-wrap.is-error {
+  --gb-from: #d7373f;
+  --gb-to: #f46c72;
+}
+
+.glowbar-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.glowbar-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.glowbar-label.is-error {
+  color: #f46c72;
+}
+
+.glowbar-pct {
+  flex-shrink: 0;
+  white-space: nowrap;
+  opacity: 0.85;
+}
+
+.glowbar-track {
+  position: relative;
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--gb-track);
+  overflow: hidden;
+  transition: box-shadow 240ms ease;
+}
+
+.glowbar-wrap.is-compact .glowbar-track {
+  height: 7px;
+}
+
+.glowbar-track.has-fill {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--gb-from) 28%, transparent);
+}
+
+.glowbar-fill {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--gb-from), var(--gb-to));
+  box-shadow: 0 0 8px color-mix(in srgb, var(--gb-from) 55%, transparent);
+  overflow: hidden;
+  transition: width 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.glowbar-fill.is-shimmer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 55%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.38) 50%,
+    transparent 100%
+  );
+  animation: stage-shimmer 1.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.glowbar-fill.is-indeterminate {
+  width: 34% !important;
+  animation: stage-indeterminate 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes stage-indeterminate {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(300%); }
+}
+
+@keyframes stage-shimmer {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(220%); }
+}
+
+.stage-segments {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 0%;
+  min-width: 0;
+  overflow: hidden;
+  padding-block: 2px;
+}
+
+.stage-overflow-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  height: 16px;
+  border-radius: 999px;
+  font-size: 10px;
+  line-height: 16px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  color: color-mix(in srgb, currentColor 76%, transparent);
+}
+
+.stage-overflow-pill.is-done {
+  background: color-mix(in srgb, var(--stage-done-bg) 20%, transparent);
+  color: var(--stage-done-bg);
+}
+
+.stage-overflow-pill.is-pending {
+  opacity: 0.78;
+}
+
+.stage-seg {
+  position: relative;
+  height: var(--stage-track-h);
+  border-radius: 999px;
+  background: var(--stage-track-bg);
+  overflow: hidden;
+  flex: 0 0 var(--stage-track-h);
+  min-width: var(--stage-track-h);
+  transition:
+    flex-grow 420ms cubic-bezier(0.22, 1, 0.36, 1),
+    flex-basis 420ms cubic-bezier(0.22, 1, 0.36, 1),
+    min-width 420ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 260ms ease,
+    background-color 280ms ease,
+    box-shadow 280ms ease,
+    opacity 260ms ease;
+}
+
+.stage-seg.is-active {
+  flex: 1 1 0%;
+  min-width: 28px;
+  height: var(--stage-active-h);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--stage-fill-bg) 32%, transparent);
+}
+
+.stage-seg.is-done {
+  flex: 0 0 var(--stage-track-h);
+  min-width: var(--stage-track-h);
+  background: var(--stage-done-bg);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--stage-done-bg) 45%, transparent);
+}
+
+.stage-seg-fill {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--stage-fill-bg), var(--stage-fill-hi));
+  box-shadow: 0 0 8px color-mix(in srgb, var(--stage-fill-bg) 55%, transparent);
+  overflow: hidden;
+  transition: width 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.stage-seg-fill::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 55%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.38) 50%,
+    transparent 100%
+  );
+  animation: stage-shimmer 1.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.stage-macro-track {
+  position: relative;
+  width: 100%;
+  height: 3px;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 11%, transparent);
+  overflow: hidden;
+}
+
+.stage-macro-done {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  border-radius: 999px;
+  background: var(--stage-done-bg);
+  transition: width 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.stage-macro-active {
+  position: absolute;
+  inset-block: 0;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--stage-fill-bg), var(--stage-fill-hi));
+  box-shadow: 0 0 6px color-mix(in srgb, var(--stage-fill-bg) 65%, transparent);
+  transition:
+    left 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 320ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 /* ---------- NR/FG tool page ---------- */
@@ -477,8 +931,222 @@ body,
 .page-jobs {
   flex: 1;
   min-height: 0;
-  padding: var(--surface-padding);
+  min-width: 0;
   display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.jobs-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: var(--surface-padding) var(--surface-padding) 14px;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 8%, transparent);
+}
+
+.jobs-header-title {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+.jobs-header-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.jobs-bulk-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  padding: 10px var(--surface-padding);
+  border-bottom: 1px solid color-mix(in srgb, currentColor 8%, transparent);
+}
+
+.jobs-bulk-left,
+.jobs-bulk-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.jobs-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px var(--surface-padding) var(--surface-padding);
+}
+
+.jobs-empty {
+  height: 100%;
+  min-height: 280px;
+  display: grid;
+  place-items: center;
+}
+
+.jobs-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  max-width: 1040px;
+}
+
+.jobs-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.jobs-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.jobs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.job-card {
+  display: flex;
+  align-items: stretch;
+  gap: 14px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, currentColor 8%, transparent);
+  transition: border-color 180ms ease;
+}
+
+.job-card:hover {
+  border-color: color-mix(in srgb, currentColor 16%, transparent);
+}
+
+.job-card.is-paused {
+  border-color: color-mix(in srgb, #e68619 36%, transparent);
+}
+
+.job-card.is-active {
+  border-color: color-mix(in srgb, #2680eb 40%, transparent);
+}
+
+.job-card.is-selectable {
+  cursor: pointer;
+  user-select: none;
+}
+
+.job-card.is-selected {
+  border-color: color-mix(in srgb, #2680eb 72%, transparent);
+  background: color-mix(in srgb, #2680eb 8%, transparent);
+}
+
+.job-select-slot {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.job-thumb {
+  width: 128px;
+  flex: 0 0 128px;
+  aspect-ratio: 16 / 9;
+  align-self: center;
+  border-radius: 8px;
+  overflow: hidden;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  display: grid;
+  place-items: center;
+}
+
+.job-thumb-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.job-icon-slot {
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
+  align-self: center;
+  border-radius: 8px;
+  background: color-mix(in srgb, currentColor 7%, transparent);
+  display: grid;
+  place-items: center;
+}
+
+.job-card-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.job-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+
+.job-card-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.job-card-title {
+  font-weight: 600;
+  font-size: 13px;
+  line-height: 18px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.job-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.job-card-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.job-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.job-card-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: end;
 }
 
 /* ---------- settings page ---------- */

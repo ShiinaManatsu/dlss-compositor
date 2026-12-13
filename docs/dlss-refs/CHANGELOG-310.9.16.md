@@ -41,4 +41,4 @@ These are historical results from the SDK upgrade. The maintainer removed the au
 
 The first restricted-process test attempts stalled during NGX initialization and were stopped. The reported runtime results are from normal-user execution. The local CMake cache also needed its stale WindowsApps PowerShell alias replaced with an executable PowerShell path for vcpkg's post-build step; no machine-wide setting was changed.
 
-Previous runtime DLLs and their SHA-256 manifest are retained locally under `build/sdk-upgrade/<timestamp>/runtime-backup/` and the adjacent `manifest.json` (ignored build artifacts).
+The previous SR/RR/FG runtime version was `310.7.129.0`. The upgrade's local DLL backups and manifest were temporary build artifacts.

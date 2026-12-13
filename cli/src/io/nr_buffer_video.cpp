@@ -155,9 +155,16 @@ void NrBufferVideoWriter::write(const std::vector<std::uint8_t>& motion, const s
 }
 
 void NrBufferVideoWriter::close() {
+    if (!m || !m->mux || m->temp.empty()) return;
+    if (m->index <= 0) {
+        // No real frames written yet; leave temp for ~Impl() to remove cleanly.
+        return;
+    }
     m->submit(nullptr);
     check(av_write_trailer(m->mux), "write trailer");
     check(avio_closep(&m->mux->pb), "close output");
+    std::error_code ec;
+    std::filesystem::remove(m->target, ec);
     std::filesystem::rename(m->temp, m->target);
     m->temp.clear();
 }

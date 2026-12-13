@@ -18,17 +18,18 @@ __pycache__/
 *.pyc
 .pytest_cache/
 
-# Node.js / Electron app
+# Node.js / Tauri desktop app
 app/node_modules/
 app/dist/
-app/out/
-# Electron packaging (pack/ is assembled by scripts/pack-backend.mjs)
-app/release/
 app/pack/
+app/src-tauri/target/
+app/src-tauri/gen/
 
-# DLSS feature DLLs + downloaded archives (version pins live in tools/dlss_versions.json)
+# DLSS feature DLLs + WinFsp redistributables (gitignored; placed locally in resources/)
 resources/*.dll
 resources/*.zip
+resources/*.msi
+resources/*.exe
 
 # NGX / engine runtime logs
 nvngx*.log

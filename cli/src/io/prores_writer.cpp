@@ -293,6 +293,7 @@ struct ProResWriter::Impl {
     bool stopWorker = false;
     bool cancelRequested = false;
     std::exception_ptr workerError;
+    std::filesystem::path outputPath;
     std::uint64_t framesEncoded = 0;
     std::chrono::microseconds convertTime{0};
     std::chrono::microseconds encodeTime{0};
@@ -316,6 +317,7 @@ ProResWriter::ProResWriter(const std::filesystem::path& outputPath,
         throw std::runtime_error("ProResWriter: invalid dimensions or fps");
     }
     m_impl = new Impl{};
+    m_impl->outputPath = outputPath;
     m_impl->width = width;
     m_impl->height = height;
     m_impl->isHdr = isHdr;
@@ -878,13 +880,17 @@ void ProResWriter::close()
         workerError = m_impl->workerError;
     }
 
+    const bool emptyOutput = (m_impl->framesEncoded == 0);
+    const std::filesystem::path outPath = m_impl->outputPath;
     int err = 0;
     std::exception_ptr closeError;
-    try {
-        encodeFrame(nullptr);
-        err = av_write_trailer(m_impl->format);
-    } catch (...) {
-        closeError = std::current_exception();
+    if (!emptyOutput) {
+        try {
+            encodeFrame(nullptr);
+            err = av_write_trailer(m_impl->format);
+        } catch (...) {
+            closeError = std::current_exception();
+        }
     }
     if (m_impl->framesEncoded > 0) {
         const double frames = static_cast<double>(m_impl->framesEncoded);
@@ -907,6 +913,10 @@ void ProResWriter::close()
     avformat_free_context(m_impl->format);
     delete m_impl;
     m_impl = nullptr;
+    if (emptyOutput && !outPath.empty()) {
+        std::error_code ec;
+        std::filesystem::remove(outPath, ec);
+    }
     if (workerError) {
         std::rethrow_exception(workerError);
     }
@@ -980,7 +990,9 @@ void ProResProgressWriter::enqueuePackedYuv422Frame(std::vector<std::uint8_t> pa
 
 void ProResProgressWriter::cancel()
 {
-    m_writer.cancel();
+    // Drain the few already-enqueued frames instead of dropping them so partial
+    // video output stays 1:1 frame-aligned with dlssnrbuffer.mkv on stop/pause.
+    m_writer.close();
 }
 
 void ProResProgressWriter::close()

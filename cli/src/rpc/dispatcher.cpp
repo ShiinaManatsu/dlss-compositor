@@ -1,18 +1,18 @@
 // =============================================================================
 // dlss/rpc — RpcDispatcher implementation
 //
-// Lock-free progress contract: handleGetProgress() / handleProgress() must
-// return in < 10ms.  All atomic reads happen on the RenderProgress struct only.
+// Lock-free progress contract: handleProgress() must return in < 10ms.
+// All atomic reads happen on the RenderProgress struct only.
 // =============================================================================
 #include "dispatcher.h"
 
 #include "../core/dlssconfig.h"
 #include "../core/log.h"
 #include "../core/path_encoding.h"
+#include "../io/mov_concat.h"
 #include "../dlss/ngx_wrapper.h"
 #include "../gpu/vulkan_context.h"
 #include "../io/encoder_registry.h"
-#include "../io/mov_concat.h"
 
 #include <algorithm>
 #include <cctype>
@@ -126,31 +126,21 @@ nlohmann::json RpcDispatcher::dispatch(const std::string& method, const nlohmann
     LOG_DEBUG("[RPC] dispatch: {}", method);
 
     try {
-        // One-shot API (used by run.py / Electron)
+        // Pipeline API (Electron / pipeline/run.py)
         if (method == "start_job")          return handleStartJob(params);
         if (method == "stop")               return handleStop(params);
         if (method == "progress")           return handleProgress(params);
         if (method == "preview_frame")      return handlePreviewFrame(params);
+        if (method == "concat_videos")      return handleConcatVideos(params);
 
         // NR tool (standalone DLSSNR compositor pass)
         if (method == "nrtool_open")        return handleNrToolOpen(params);
         if (method == "nrtool_preview")     return handleNrToolPreview(params);
         if (method == "nrtool_export")      return handleNrToolExport(params);
         if (method == "nrtool_close")       return handleNrToolClose(params);
-        if (method == "mov_concat")         return handleMovConcat(params);
 
-        // Legacy two-step API (MethodChannel compat)
-        if (method == "setTask")               return handleSetTask(params);
-        if (method == "checkReady")            return handleCheckReady(params);
-        if (method == "checkOutputCollisions") return handleCheckOutputCollisions(params);
-        if (method == "startTask")             return handleStartTask(params);
-
-        // Status / debug
-        if (method == "getStatus")             return handleGetStatus(params);
-        if (method == "getTaskState")          return handleGetTaskState(params);
-        if (method == "getProgress")           return handleGetProgress(params);
-        if (method == "getPreviewFrame")       return handleGetPreviewFrame(params);
-        if (method == "setDebugMode")          return handleSetDebugMode(params);
+        // Status
+        if (method == "getStatus")          return handleGetStatus(params);
 
         return {{"error", "Method not found: " + method}};
     } catch (const std::exception& e) {
@@ -259,6 +249,41 @@ nlohmann::json RpcDispatcher::handlePreviewFrame(const nlohmann::json& /*p*/) {
         b64 += (i + 2 < jpeg.size()) ? kB64[ v        & 0x3F] : '=';
     }
     return {{"ok", true}, {"jpeg_b64", b64}, {"width", w}, {"height", h}};
+}
+
+nlohmann::json RpcDispatcher::handleConcatVideos(const nlohmann::json& p) {
+    if (!p.contains("inputs") || !p["inputs"].is_array() || p["inputs"].empty()) {
+        return {{"ok", false}, {"error", "concat_videos requires a non-empty inputs array"}};
+    }
+    const std::string outputStr = p.value("output", std::string{});
+    if (outputStr.empty()) {
+        return {{"ok", false}, {"error", "concat_videos requires an output path"}};
+    }
+
+    std::vector<std::filesystem::path> inputs;
+    inputs.reserve(p["inputs"].size());
+    for (const auto& item : p["inputs"]) {
+        if (!item.is_string() || item.get<std::string>().empty()) {
+            return {{"ok", false}, {"error", "concat_videos inputs must be non-empty strings"}};
+        }
+        inputs.push_back(pathFromUtf8(item.get<std::string>()));
+    }
+    const std::filesystem::path output = pathFromUtf8(outputStr);
+    std::error_code ec;
+    if (output.has_parent_path()) {
+        std::filesystem::create_directories(output.parent_path(), ec);
+    }
+
+    if (inputs.size() == 1) {
+        std::filesystem::copy_file(inputs[0], output,
+            std::filesystem::copy_options::overwrite_existing);
+        LOG_INFO("[RPC] concat_videos: single segment copied -> {}", outputStr);
+        return {{"ok", true}, {"frames", 0}};
+    }
+
+    const std::int64_t frames = concatVideoFiles(inputs, output);
+    LOG_INFO("[RPC] concat_videos: {} segments -> {} ({} frames)", inputs.size(), outputStr, frames);
+    return {{"ok", true}, {"frames", frames}};
 }
 
 // =============================================================================
@@ -445,31 +470,6 @@ nlohmann::json RpcDispatcher::handleNrToolClose(const nlohmann::json& /*p*/) {
     if (m_nrExportWorker.joinable()) m_nrExportWorker.join();
     m_nrTool.reset();
     return {{"ok", true}};
-}
-
-// =============================================================================
-// Segmented rendering: stream-copy concat of the per-segment videos
-// =============================================================================
-
-nlohmann::json RpcDispatcher::handleMovConcat(const nlohmann::json& p) {
-    if (!p.contains("inputs") || !p["inputs"].is_array() || p["inputs"].size() < 2) {
-        throw std::runtime_error("mov_concat: inputs must be an array of at least 2 file paths");
-    }
-    std::vector<std::filesystem::path> inputs;
-    for (const auto& item : p["inputs"]) {
-        if (!item.is_string() || item.get<std::string>().empty())
-            throw std::runtime_error("mov_concat: every input must be a non-empty path string");
-        inputs.emplace_back(item.get<std::string>());
-    }
-    if (!p.contains("output") || !p["output"].is_string() || p["output"].get<std::string>().empty()) {
-        throw std::runtime_error("mov_concat: output path is required");
-    }
-    const std::filesystem::path output = p["output"].get<std::string>();
-    if (std::filesystem::is_regular_file(output)) {
-        throw std::runtime_error("mov_concat: output already exists: " + output.string());
-    }
-    const std::int64_t frames = concatVideoFiles(inputs, output);
-    return {{"ok", true}, {"frames", frames}, {"output", output.string()}};
 }
 
 // =============================================================================
@@ -727,7 +727,6 @@ std::string RpcDispatcher::launchPipeline(PipelineConfig cfg) {
     m_jobRunning.store(true, std::memory_order_release);
 
     const std::string taskId = generateTaskId();
-    m_currentTaskId = taskId;
     m_progress.state.store(0);  // will switch to 1 when Started fires
 
     // Capture cfg by value into the worker lambda.
@@ -753,66 +752,7 @@ std::string RpcDispatcher::launchPipeline(PipelineConfig cfg) {
 }
 
 // =============================================================================
-// Legacy two-step API (MethodChannel compat)
-// =============================================================================
-
-nlohmann::json RpcDispatcher::handleSetTask(const nlohmann::json& p) {
-    m_taskConfig = p;
-    m_currentTaskId = generateTaskId();
-    LOG_INFO("[RPC] setTask received, task_id={}", m_currentTaskId);
-    return {{"ok", true}, {"task_id", m_currentTaskId}};
-}
-
-nlohmann::json RpcDispatcher::handleCheckReady(const nlohmann::json& /*p*/) {
-    const bool ready = m_ctx && m_ngx && !m_taskConfig.is_null() && !m_taskConfig.empty();
-    const std::string reason = ready ? std::string{} : std::string{"No task configured or GPU not bound"};
-    LOG_INFO("[RPC] checkReady ready={} reason={}", ready, reason);
-    return {{"ready", ready}, {"reason", reason}};
-}
-
-nlohmann::json RpcDispatcher::handleCheckOutputCollisions(const nlohmann::json& p) {
-    // TODO(T36+): scan output_dir for files matching template + frame range.
-    (void)p.value("output_dir", std::string{});
-    (void)p.value("template", std::string{"frame_####.exr"});
-    (void)p.value("frame_count", 0);
-    LOG_INFO("[RPC] checkOutputCollisions complete collisions=0");
-    return {{"collisions", 0}, {"files", nlohmann::json::array()}};
-}
-
-nlohmann::json RpcDispatcher::handleStartTask(const nlohmann::json& /*p*/) {
-    if (m_taskConfig.is_null()) {
-        return {{"ok", false}, {"error", "No task configured, call setTask first"}};
-    }
-    if (!m_ctx || !m_ngx) {
-        return {{"ok", false}, {"error", "GPU not bound; pipeline cannot start"}};
-    }
-    if (m_taskRunning.exchange(true)) {
-        return {{"ok", false}, {"error", "Task already running"}};
-    }
-
-    PipelineConfig cfg;
-    try {
-        cfg = buildPipelineConfig(m_taskConfig);
-    } catch (const std::exception& e) {
-        m_taskRunning.store(false);
-        const std::string what = e.what();
-        return {{"ok", false}, {"error", what}};
-    }
-
-    try {
-        launchPipeline(std::move(cfg));
-    } catch (const std::exception& e) {
-        m_taskRunning.store(false);
-        const std::string what = e.what();
-        return {{"ok", false}, {"error", what}};
-    }
-
-    LOG_INFO("[RPC] startTask: {}", m_currentTaskId);
-    return {{"ok", true}, {"task_id", m_currentTaskId}};
-}
-
-// =============================================================================
-// Status / debug
+// Status
 // =============================================================================
 
 nlohmann::json RpcDispatcher::handleGetStatus(const nlohmann::json& /*p*/) {
@@ -841,57 +781,6 @@ nlohmann::json RpcDispatcher::handleGetStatus(const nlohmann::json& /*p*/) {
         {"export_formats_ldr",  nlohmann::json::array({"png_16", "exr", "prores_422hq", "h265_hevc"})},
         {"export_formats_hdr",  nlohmann::json::array({"exr", "prores_422hq", "h265_hevc"})},
     };
-}
-
-nlohmann::json RpcDispatcher::handleGetTaskState(const nlohmann::json& /*p*/) {
-    const int state = m_progress.state.load();
-    std::string stateStr;
-    switch (state) {
-        case 0: stateStr = "idle";    break;
-        case 1: stateStr = "running"; break;
-        case 2: stateStr = "done";    break;
-        case 3: stateStr = "error";   break;
-        default: stateStr = "unknown";
-    }
-
-    const int current = m_progress.current_frame.load();
-    const int total   = m_progress.total_frames.load();
-    const float eta = (total > 0 && current > 0 && current < total)
-        ? static_cast<float>(total - current) / static_cast<float>(std::max(1, current))
-        : 0.0f;
-
-    return {
-        {"state",         stateStr},
-        {"current_frame", current},
-        {"total_frames",  total},
-        {"eta_seconds",   static_cast<int>(eta)},
-    };
-}
-
-nlohmann::json RpcDispatcher::handleGetProgress(const nlohmann::json& /*p*/) {
-    LOG_DEBUG("[RPC] getProgress current={} total={} state={}",
-              m_progress.current_frame.load(),
-              m_progress.total_frames.load(),
-              m_progress.state.load());
-    return {
-        {"current_frame",      m_progress.current_frame.load()},
-        {"total_frames",       m_progress.total_frames.load()},
-        {"percent",            m_progress.percent.load()},
-        {"phase",              m_progress.phase.load()},
-        {"dlss_current_frame", m_progress.dlss_current_frame.load()},
-        {"dlss_total_frames",  m_progress.dlss_total_frames.load()},
-        {"dlss_percent",       m_progress.dlss_percent.load()},
-        {"state",              m_progress.state.load()},
-    };
-}
-
-nlohmann::json RpcDispatcher::handleGetPreviewFrame(const nlohmann::json& /*p*/) {
-    return handlePreviewFrame({});
-}
-
-nlohmann::json RpcDispatcher::handleSetDebugMode(const nlohmann::json& /*p*/) {
-    LOG_DEBUG("[RPC] setDebugMode: not implemented");
-    return {{"ok", false}, {"reason", "not implemented"}};
 }
 
 } // namespace dlss

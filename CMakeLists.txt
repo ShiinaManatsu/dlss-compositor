@@ -156,7 +156,6 @@ add_library(dlss_engine_lib STATIC
     cli/src/core/dlssconfig.cpp
     cli/src/core/lut_loader.cpp
     cli/src/core/log.cpp
-    cli/src/core/stub.cpp
     cli/src/dlss/dlss_fg.cpp
     cli/src/dlss/dlss_nr.cpp
     cli/src/dlss/dlss_rr.cpp
@@ -180,8 +179,8 @@ add_library(dlss_engine_lib STATIC
     cli/src/io/file_watcher.cpp
     cli/src/io/async_writer.cpp
     cli/src/io/prores_writer.cpp
-    cli/src/io/video_reader.cpp
     cli/src/io/mov_concat.cpp
+    cli/src/io/video_reader.cpp
     cli/src/io/nr_buffer_video.cpp
     cli/src/io/nr_buffer_reader.cpp
     cli/src/pipeline/fg_camera.cpp
@@ -191,8 +190,7 @@ add_library(dlss_engine_lib STATIC
     cli/src/pipeline/sr_fg_pipeline.cpp
     cli/src/pipeline/sr_only_pipeline.cpp
     cli/src/rpc/dispatcher.cpp
-    cli/src/rpc/transport_stdio.cpp
-    cli/src/rpc/transport_native.cpp)
+    cli/src/rpc/transport_stdio.cpp)
 
 target_include_directories(dlss_engine_lib
     PUBLIC
@@ -265,6 +263,17 @@ foreach(_dll_name IN ITEMS nvngx_dlss.dll nvngx_dlssg.dll nvngx_dlssd.dll)
         message(WARNING "DLSS runtime DLL missing (skipped copy): ${_dll_name}")
     endif()
 endforeach()
+
+# Optional local NR runtime DLL (not part of the public DLSS SDK submodule).
+set(_res_nr_dll "${DLSS_COMPOSITOR_SOURCE_DIR}/resources/nvngx_dlssnr.dll")
+if(EXISTS "${_res_nr_dll}")
+    add_custom_command(TARGET dlss-compositor-cli POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${_res_nr_dll}"
+            "$<TARGET_FILE_DIR:dlss-compositor-cli>"
+        COMMENT "Copying optional local NR runtime DLL from resources/ (nvngx_dlssnr.dll)"
+        VERBATIM)
+endif()
 
 # -----------------------------------------------------------------------------
 # GLSL → SPIR-V helper.
@@ -339,6 +348,15 @@ if(TARGET dlss-compositor-cli)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_dlss_shader_spv_files} "$<TARGET_FILE_DIR:dlss-compositor-cli>"
         COMMENT "Copying compute shader SPIR-V next to CLI executable"
         VERBATIM)
+endif()
+
+# -----------------------------------------------------------------------------
+# dlss-memfs — O(1) 4 MiB-paged WinFsp RAM cache helper (replaces sample memfs)
+# -----------------------------------------------------------------------------
+if(WIN32)
+    add_executable(dlss-memfs cli/src/memfs/dlss_memfs.cpp)
+    target_link_libraries(dlss-memfs PRIVATE dlss_warnings advapi32)
+    set_target_properties(dlss-memfs PROPERTIES OUTPUT_NAME "dlss-memfs")
 endif()
 
 # -----------------------------------------------------------------------------

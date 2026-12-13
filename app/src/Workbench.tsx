@@ -22,6 +22,7 @@ export function Workbench({name, children, controlsDisabled}: {name: string; chi
   const [maximum, setMaximum] = useState(440);
   const [compact, setCompact] = useState(false);
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [dragging, setDragging] = useState(false);
   const [gap, setGap] = useState(16);
   const width = Math.min(preferred, maximum);
   const drag = useRef<{x: number; width: number} | null>(null);
@@ -59,7 +60,7 @@ export function Workbench({name, children, controlsDisabled}: {name: string; chi
       <div id={id} className={`workbench-inspector ${surface}`}>{panels[0]}</div>
       <div role="separator" tabIndex={0} aria-label="参数面板宽度（方向键调整，Home 重置）"
         aria-orientation="vertical" aria-controls={id} aria-valuemin={MIN} aria-valuemax={maximum}
-        aria-valuenow={Math.round(width)} className="panel-splitter"
+        aria-valuenow={Math.round(width)} className={`panel-splitter${dragging ? ' is-dragging' : ''}`}
         onDoubleClick={() => save(DEFAULT)}
         onKeyDown={(event) => {
           const delta = event.shiftKey ? 32 : 16;
@@ -71,6 +72,7 @@ export function Workbench({name, children, controlsDisabled}: {name: string; chi
         onPointerDown={(event) => {
           if (event.button !== 0) return;
           drag.current = {x: event.clientX, width};
+          setDragging(true);
           event.currentTarget.setPointerCapture(event.pointerId);
           event.preventDefault();
         }}
@@ -81,10 +83,11 @@ export function Workbench({name, children, controlsDisabled}: {name: string; chi
           if (!drag.current) return;
           save(drag.current.width + event.clientX - drag.current.x);
           drag.current = null;
+          setDragging(false);
           event.currentTarget.releasePointerCapture(event.pointerId);
         }}
-        onPointerCancel={() => { drag.current = null; }}
-        onLostPointerCapture={() => { drag.current = null; }} />
+        onPointerCancel={() => { drag.current = null; setDragging(false); }}
+        onLostPointerCapture={() => { drag.current = null; setDragging(false); }} />
       </>}
       <div className={`workbench-viewer ${surface}`}>{panels[1]}</div>
     </div>

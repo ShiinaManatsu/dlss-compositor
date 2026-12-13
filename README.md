@@ -9,7 +9,7 @@ DLSS Compositor brings NVIDIA DLSS to offline Blender rendering on Windows. Use 
 - 64-bit Windows 10 or 11.
 - An NVIDIA RTX GPU and a Vulkan-capable NVIDIA driver. Available DLSS features and FG multipliers depend on the GPU and driver.
 - Blender 5.1 or later for SR exports. Use Blender 5.3 or later for the full Cycles RR guide passes.
-- Optional ImDisk Toolkit for RAM-disk caching. A disk-backed cache folder works without ImDisk.
+- An automatic WinFsp in-memory cache drive (bundled and silently installed/uninstalled by the Windows installer; no manual RAM-disk setup).
 
 ## Export from Blender
 
@@ -17,7 +17,7 @@ Check [GitHub Releases](https://github.com/ShiinaManatsu/dlss-compositor/release
 
 1. In **项目** (Projects), click **新建** (New) and select a `.blend` file. The app creates a `.dcp` project and reads the scene. Use **打开** (Open) to resume an existing `.dcp`.
 2. In **导出** (Export), choose SR or RR, a quality preset, the frame range, output resolution, format, and destination. For native-resolution SR, choose DLAA and render at 100%. For frame interpolation, select a supported **帧生成** (Frame Generation) multiplier from 2× to 6×.
-3. Set a **缓存路径** (cache folder) or enable **使用内存盘** (Use RAM disk) in an elevated session with ImDisk. Click **导出** (Export) in the title bar. Find the results in **Jobs**.
+3. Click **导出** (Export) in the title bar — the app automatically mounts an in-memory WinFsp cache drive (defaulting to 10% of physical RAM, adjustable per project) and releases it once done. Find the results in **Jobs**.
 
 The app launches Blender in the background and configures render passes and camera jitter for the session. Your source `.blend` stays intact. The desktop workflow needs no Blender extension.
 
@@ -36,11 +36,11 @@ Open **NR / FG** and select an SDR video or the first frame of a numbered PNG se
 
 NR can run without guides. For guided NR or FG, export SDR ProRes or PNG from Blender with **导出 NR 引导视频（MKV）** (Export NR guide video) enabled. This turns off FG for that export so the color output and guides stay aligned. Load the color output and its `*_dlssbuffer` folder in the NR / FG tool. The folder holds `dlssnrbuffer.mkv` and `dlssconfig.json`. The tool also accepts legacy EXR guides. FG requires both guide buffers and the camera data in `dlssconfig.json`.
 
-NR requires a compatible `nvngx_dlssnr.dll` alongside the CLI. The local NR installer described below embeds that DLL.
+NR requires a compatible `nvngx_dlssnr.dll` alongside the CLI (bundled automatically by `npm.cmd run dist` when present in `resources/`).
 
 ## Build from source
 
-Use an x64 Visual Studio Developer PowerShell with the C++ desktop workload, CMake 3.25+, Ninja, Git LFS, and Node.js 22.12+ with npm. Set `VCPKG_ROOT` to a bootstrapped vcpkg checkout. Shader compilation uses the Vulkan SDK's `glslc` or vcpkg's `glslang[tools]`.
+Use an x64 Visual Studio Developer PowerShell with the C++ desktop workload, CMake 3.25+, Ninja, Git LFS, Rust (1.94+ stable), and Node.js 22.12+ with npm. Set `VCPKG_ROOT` to a bootstrapped vcpkg checkout. Shader compilation uses the Vulkan SDK's `glslc` or vcpkg's `glslang[tools]`.
 
 ```powershell
 git clone https://github.com/ShiinaManatsu/dlss-compositor.git
@@ -59,17 +59,16 @@ npm.cmd run dev
 
 If the app cannot find Blender, set `BLENDER_EXE` to the full path of `blender.exe` before launching it.
 
-- `npm.cmd run dist` in `app/` builds the standard Windows installer and ZIP. The installer and ZIP exclude the NR DLL.
-- `npm.cmd run dist:local-nr` in `app/` builds a single `DLSS-Compositor-Setup-<version>-NR.exe` for local use. Place your compatible `nvngx_dlssnr.dll` in the repository's `resources/` folder before building.
+- `npm.cmd run dist` in `app/` builds the Tauri 2 Windows NSIS installer. If `resources/nvngx_dlssnr.dll` is present, it is bundled automatically into the installer.
+- `npm.cmd run dist:no-nr` in `app/` builds the NSIS installer without `nvngx_dlssnr.dll`.
 
 Both commands write their artifacts directly to `build/release/`.
 
 ## Repository
 
-- Electron desktop app and packaging in [`app/`](app/).
+- Tauri 2 desktop app and packaging in [`app/`](app/).
 - C++ Vulkan/NGX engine and CLI in [`cli/`](cli/). Run `dlss-compositor-cli.exe --help` for batch and JSON-RPC options.
 - Blender scene inspection and background rendering scripts in [`pipeline/`](pipeline/).
-- Blender extension for manual pass and camera-data export in [`blender-plugin/`](blender-plugin/).
 
 ## License
 

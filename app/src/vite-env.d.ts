@@ -1,10 +1,25 @@
 /// <reference types="vite/client" />
 
+type MemoryInfo = {
+  totalBytes: number;
+  availBytes: number;
+  defaultCacheGb: number;
+  maxCacheGb: number;
+};
+
+type WinFspStatus = {
+  ok: boolean;
+  driverOk: boolean;
+  memfsOk: boolean;
+  binDir?: string | null;
+  msiAvailable?: boolean;
+};
+
 type ProbeResult = {
-  imdisk: {ok: boolean; path?: string; message?: string};
-  ramdisk: {ok: boolean; letter?: string; root?: string; label?: string; filesystem?: string; message?: string};
   blender: {ok: boolean; path?: string};
   cli: {ok: boolean; path?: string};
+  winfsp: WinFspStatus;
+  memory: MemoryInfo;
 };
 
 type SceneCycles = {
@@ -79,18 +94,61 @@ type ExportRequest = {
   outputFormat: string;
   exportDir: string;
   outputTemplate?: string;
+  outputVersion?: number;
+  dcpPath?: string | null;
   window?: number;
   overrides?: SceneOverrides;
   nativeResBuffers?: boolean;
   nrBuffer?: boolean;
+  perfPersistent?: boolean;
+  perfHourlyRecycle?: boolean;
+  perfCameraCull?: boolean;
+  cameraCullMargin?: number;
+  perfDistanceCull?: boolean;
+  distanceCullMargin?: number;
+  perfTileSize?: number;
   fg?: number | string;
   effectivePercentage?: number;
   ramWindowFrames?: number;
   parallelSegments?: number;
-  /** Input buffer: RAM disk (auto-created in packaged builds) or cache dir. */
-  useRamdisk: boolean;
-  ramdiskGb?: number;
-  cachePath: string;
+  /** RAM cache budget in GB (defaults to 10% of physical RAM on backend). */
+  cacheLimitGb?: number;
+};
+
+type ResumeOverrides = {
+  parallelSegments?: number;
+  cacheLimitGb?: number;
+  perfPersistent?: boolean;
+  perfHourlyRecycle?: boolean;
+  perfCameraCull?: boolean;
+  cameraCullMargin?: number | null;
+  perfDistanceCull?: boolean;
+  distanceCullMargin?: number | null;
+  perfTileSize?: number;
+  window?: number;
+};
+
+type PausedJob = {
+  id: string;
+  name: string;
+  pauseDir: string;
+  dcpPath?: string | null;
+  pausedAt: number;
+  request: ExportRequest;
+  outputTemplate: string;
+  outputVersion: number;
+  frameStart: number;
+  frameEnd: number;
+  nextFrame: number;
+  completedInputFrames: number;
+  completedOutputFrames: number;
+  totalInputFrames: number;
+  totalOutputFrames: number;
+  parts: string[];
+  nrBufferParts: string[];
+  cachedExrCount: number;
+  cacheBytes: number;
+  previewJpegB64?: string | null;
 };
 
 type PipelineEvent = {
@@ -105,7 +163,6 @@ type LaunchFlags = {
   autoExport: boolean;
   page?: string | null;
   rail?: string | null;
-  elevated?: boolean;
   packaged?: boolean;
   version?: string;
 };
@@ -148,7 +205,11 @@ interface DlssApi {
   probe: () => Promise<ProbeResult>;
   inspect: (blend: string) => Promise<{ok: boolean; scene?: SceneState; error?: string}>;
   start: (req: ExportRequest) => Promise<{ok: boolean; error?: string}>;
-  stop: () => Promise<{ok: boolean; unmounted: false}>;
+  stop: () => Promise<{ok: boolean; unmounted?: boolean; finalized?: boolean}>;
+  pause: () => Promise<{ok: boolean; error?: string}>;
+  resumePaused: (id: string, overrides?: ResumeOverrides) => Promise<{ok: boolean; error?: string}>;
+  listPaused: () => Promise<PausedJob[]>;
+  deletePaused: (id: string) => Promise<{ok: boolean; error?: string}>;
   nrOpen: (params: {color_source: string; buffer_dir?: string; camera_config?: string}) => Promise<NrToolInfo>;
   nrPreview: (frame: number, settings: Record<string, unknown>) => Promise<NrPreviewResult>;
   nrExport: (params: Record<string, unknown>) => Promise<{ok: boolean; started?: boolean; frames?: number; error?: string}>;
@@ -168,6 +229,7 @@ interface DlssApi {
   exists: (filePath: string) => Promise<boolean>;
   openPath: (filePath: string) => Promise<boolean>;
   listDir: (dirPath: string) => Promise<DirEntry[] | null>;
+  installWinfsp: () => Promise<{ok: boolean; error?: string}>;
   launchFlags: () => Promise<LaunchFlags>;
   setCliLog: (enabled: boolean) => Promise<void>;
   setTitle: (title: string) => Promise<void>;

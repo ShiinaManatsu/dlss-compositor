@@ -28,7 +28,7 @@ export function TitleBar({
   onParent: () => void;
 }) {
   return (
-    <header className="chrome titlebar">
+    <header className="chrome titlebar" data-tauri-drag-region>
       <div className="titlebar-brand">
         {onBack ? <ActionButton aria-label="返回" isDisabled={isLocked} onPress={onBack}><ChevronLeft /></ActionButton>
           : <Image src={icon} alt="DLSS Compositor" styles={style({width: 40, height: 40, backgroundColor: 'transparent'})} />}
@@ -40,7 +40,7 @@ export function TitleBar({
           ))}
         </Breadcrumbs> : null}
       </div>
-      <div className="titlebar-mid" />
+      <div className="titlebar-mid" data-tauri-drag-region />
       {children ? (
         <div className="titlebar-toolbar" role="toolbar" aria-label="应用工具" aria-orientation="horizontal">
           {children}

@@ -1164,7 +1164,14 @@ void Pipeline::run(const PipelineConfig& config) {
         // ── Finalize writers ───────────────────────────────────────────────────
         if (m_stop.load(std::memory_order_acquire)) {
             if (proresWriter) proresWriter->cancel();
-            else              frameWriter.cancel();
+            else              frameWriter.flush();
+            if (nrBufferWriter) {
+                try {
+                    nrBufferWriter->close();
+                } catch (const std::exception& e) {
+                    LOG_WARN("[Pipeline] Failed to finalize NR buffer video on stop: {}", e.what());
+                }
+            }
             vkDestroyCommandPool(m_ctx->device(), cmdPool, nullptr);
             m_running.store(false, std::memory_order_release);
             fireRunEvent(RunEvent::Cancelled,

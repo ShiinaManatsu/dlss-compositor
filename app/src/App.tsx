@@ -3,7 +3,7 @@ import {useEffect, useState, type ReactNode} from 'react';
 import {Button, Text} from '@react-spectrum/s2/Button';
 import {Provider} from '@react-spectrum/s2/Provider';
 import {style} from '@react-spectrum/s2/style' with {type: 'macro'};
-import StopProcessing from '@react-spectrum/s2/icons/StopProcessing';
+import {PauseSolidIcon, StopSolidIcon} from './components/MediaIcons';
 import {AppStateProvider, ROUTE_LABELS, useApp, type Route} from './appState';
 import {ThemeCycleButton} from './shell/ThemeCycleButton';
 import {NrSessionProvider, useNrSession} from './nrSession';
@@ -36,16 +36,29 @@ function Shell() {
   if (nr.exporting) {
     titleAction = (
       <Button variant="secondary" onPress={() => void nr.stopExport()}>
-        <StopProcessing />
+        <StopSolidIcon />
         <Text>停止</Text>
       </Button>
     );
   } else if (app.route === 'export' && app.hasProject) {
+    const canPause = app.exportPhase !== 'prepare' && !app.pausing && !app.stopping;
     titleAction = app.busy ? (
-      <Button variant="secondary" onPress={() => void app.stopExport()}>
-        <StopProcessing />
-        <Text>停止</Text>
-      </Button>
+      <>
+        <Button
+          variant="secondary"
+          isDisabled={!canPause}
+          onPress={() => void app.pauseExport()}>
+          <PauseSolidIcon />
+          <Text>{app.pausing ? '暂停中…' : '暂停'}</Text>
+        </Button>
+        <Button
+          variant="secondary"
+          isDisabled={app.stopping || app.pausing}
+          onPress={() => void app.stopExport()}>
+          <StopSolidIcon />
+          <Text>{app.stopping ? '停止中…' : '停止'}</Text>
+        </Button>
+      </>
     ) : (
       <Button
         variant="accent"

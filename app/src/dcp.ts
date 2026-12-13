@@ -133,11 +133,8 @@ export type DcpProject = {
   filenameTemplate: string;
   outputVersion: number;
   windowSize: number;
-  /** Input buffer: RAM disk (auto-created in packaged builds) or cache dir. */
-  useRamdisk: boolean;
-  /** Auto-created RAM-disk size in GB (default 2). */
-  ramdiskGb: number;
-  cachePath: string;
+  /** Manual RAM cache limit in GB, or null to use 10% of physical RAM automatically. */
+  cacheLimitGb: number | null;
   nativeResBuffers: boolean;
   /** Export dlssnrbuffer.mkv (MV + depth) alongside the output for the NR tool. */
   nrBuffer: boolean;
@@ -145,6 +142,7 @@ export type DcpProject = {
   fg: number;
   /** Session perf fallbacks（可选：旧工程缺省走 appState 默认值）. */
   perfPersistent?: boolean;
+  perfHourlyRecycle?: boolean;
   perfCameraCull?: boolean;
   perfCameraCullMarginOverride?: boolean;
   perfCameraCullMargin?: number;
@@ -447,12 +445,14 @@ export function parseDcp(raw: string): ParseDcpResult {
       filenameTemplate: str(obj.filenameTemplate, DEFAULT_FILENAME_TEMPLATE),
       outputVersion: Math.max(1, Math.trunc(num(obj.outputVersion, 1))),
       windowSize: num(obj.windowSize, 6),
-      useRamdisk: bool(obj.useRamdisk, true),
-      ramdiskGb: Math.min(64, Math.max(1, Math.round(num(obj.ramdiskGb, 2)))),
-      cachePath: str(obj.cachePath, ''),
+      cacheLimitGb:
+        typeof obj.cacheLimitGb === 'number' && Number.isFinite(obj.cacheLimitGb) && obj.cacheLimitGb > 0
+          ? Math.min(64, Math.max(1, Math.round(obj.cacheLimitGb)))
+          : null,
       nativeResBuffers: bool(obj.nativeResBuffers, false),
       nrBuffer: bool(obj.nrBuffer, false),
       perfPersistent: bool(obj.perfPersistent, true),
+      perfHourlyRecycle: bool(obj.perfHourlyRecycle, true),
       perfCameraCull: bool(obj.perfCameraCull, true),
       perfCameraCullMarginOverride: bool(obj.perfCameraCullMarginOverride, false),
       perfCameraCullMargin: num(obj.perfCameraCullMargin, 0.1),
@@ -519,11 +519,10 @@ export function emptyProject(blend: string): DcpProject {
     filenameTemplate: DEFAULT_FILENAME_TEMPLATE,
     outputVersion: 1,
     windowSize: 6,
-    useRamdisk: true,
-    ramdiskGb: 2,
-    cachePath: '',
+    cacheLimitGb: null,
     nativeResBuffers: false,
     nrBuffer: false,
+    perfHourlyRecycle: true,
     parallelSegments: 0,
     fg: 0,
     splitters: {...DEFAULT_SPLITTERS},

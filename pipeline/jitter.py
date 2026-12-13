@@ -1,7 +1,6 @@
 """Halton(2,3) jitter keyed by Blender frame number.
 
-Copied from blender-plugin/dlss_compositor/jitter.py so inject.py does not
-need the addon enabled. Phase counts match DLSS SR §3.7.1.1.
+Phase counts match DLSS SR §3.7.1.1.
 """
 from __future__ import annotations
 
